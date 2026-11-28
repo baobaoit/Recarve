@@ -48,7 +48,17 @@ fn render(cpu: &Unicorn<'_, RuntimeData>, format: u64, mut args: u64) -> Result<
             output.push(b'%');
             continue;
         }
-        let mut left = tokens.next_if_eq(&b'-').is_some();
+        let mut left = false;
+        let mut zero_pad = false;
+        loop {
+            if tokens.next_if_eq(&b'-').is_some() {
+                left = true;
+            } else if tokens.next_if_eq(&b'0').is_some() {
+                zero_pad = true;
+            } else {
+                break;
+            }
+        }
         let width = if tokens.next_if_eq(&b'*').is_some() {
             let value = next_arg(cpu, &mut args)? as i32;
             left |= value < 0;
@@ -112,6 +122,15 @@ fn render(cpu: &Unicorn<'_, RuntimeData>, format: u64, mut args: u64) -> Result<
                 (arg as u32).to_string()
             }
             .into_bytes(),
+            b'x' | b'X' if precision.is_none() => {
+                let value = if wide { arg } else { u64::from(arg as u32) };
+                if spec == b'X' {
+                    format!("{value:X}")
+                } else {
+                    format!("{value:x}")
+                }
+                .into_bytes()
+            }
             b'c' if precision.is_none() => vec![arg as u8],
             _ => {
                 return Err(format!(
@@ -124,12 +143,21 @@ fn render(cpu: &Unicorn<'_, RuntimeData>, format: u64, mut args: u64) -> Result<
             return Err("formatted output exceeds the 16 MiB limit".into());
         }
         let padding = width.saturating_sub(field.len());
-        if !left {
-            output.resize(output.len() + padding, b' ');
-        }
-        output.extend(field);
         if left {
+            output.extend_from_slice(&field);
             output.resize(output.len() + padding, b' ');
+        } else if zero_pad && precision.is_none() && matches!(spec, b'd' | b'i' | b'u' | b'x' | b'X') {
+            if field.first() == Some(&b'-') {
+                output.push(b'-');
+                output.resize(output.len() + padding, b'0');
+                output.extend_from_slice(&field[1..]);
+            } else {
+                output.resize(output.len() + padding, b'0');
+                output.extend_from_slice(&field);
+            }
+        } else {
+            output.resize(output.len() + padding, b' ');
+            output.extend_from_slice(&field);
         }
     }
     Ok(output)
