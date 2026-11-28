@@ -31,6 +31,7 @@ jobs:
           grep -q 'Mach-O.*arm64' reference/file.txt
           otool -hv "$jq_bin" > reference/header.txt
           otool -l "$jq_bin" > reference/load-commands.txt
+          cp "$jq_bin" reference/jq-macos-arm64
           otool -L "$jq_bin" > reference/dependencies.txt
           nm -u "$jq_bin" > reference/imports.txt
           otool -tvV "$jq_bin" > reference/disassembly.txt
@@ -99,3 +100,36 @@ jobs:
           test "$(uname -m)" = x86_64
           cargo run --locked --quiet -- reference/add42.o 8 > x86-stdout.txt
           diff -u reference/add42-stdout.txt x86-stdout.txt
+
+      - name: Compare jq Mach-O metadata with otool
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run --locked --quiet -- inspect reference/jq-macos-arm64 > jq-inspect.txt
+          awk '
+            $1 == "cmd" { command = $2 }
+            command == "LC_SEGMENT_64" && $1 == "segname" { name = $2 }
+            command == "LC_SEGMENT_64" && $1 == "vmaddr" { vmaddr = $2 }
+            command == "LC_SEGMENT_64" && $1 == "vmsize" { vmsize = $2 }
+            command == "LC_SEGMENT_64" && $1 == "fileoff" { fileoff = $2 }
+            command == "LC_SEGMENT_64" && $1 == "filesize" { filesize = $2 }
+            command == "LC_SEGMENT_64" && $1 == "maxprot" { maxprot = $2 }
+            command == "LC_SEGMENT_64" && $1 == "initprot" {
+              printf "segment %s vmaddr=%s vmsize=%s fileoff=%s filesize=%s maxprot=%s initprot=%s\n",
+                name, vmaddr, vmsize, fileoff, filesize, maxprot, $2
+              command = ""
+            }
+            command == "LC_MAIN" && $1 == "entryoff" { entryoff = $2 }
+            command == "LC_MAIN" && $1 == "stacksize" {
+              printf "LC_MAIN entryoff=%s stacksize=%s\n", entryoff, $2
+            }
+            command == "LC_DYLD_CHAINED_FIXUPS" && $1 == "dataoff" { dataoff = $2 }
+            command == "LC_DYLD_CHAINED_FIXUPS" && $1 == "datasize" {
+              printf "LC_DYLD_CHAINED_FIXUPS dataoff=%s datasize=%s\n", dataoff, $2
+            }
+            command ~ /^LC_LOAD_(DYLINKER|DYLIB)$/ && $1 == "name" { print command, $2 }
+          ' reference/load-commands.txt > jq-otool.txt
+          grep -Eq '^MH_MAGIC_64[[:space:]]+ARM64[[:space:]].*[[:space:]]EXECUTE[[:space:]]' reference/header.txt
+          grep -Fx 'architecture arm64' jq-inspect.txt
+          grep -Fx 'kind Executable' jq-inspect.txt
+          sed '1,3d' jq-inspect.txt | diff -u jq-otool.txt -

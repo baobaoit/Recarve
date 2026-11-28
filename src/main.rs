@@ -1,5 +1,7 @@
 use std::{env, fs, process::ExitCode};
 
+mod inspect;
+
 use object::{Architecture, BinaryFormat, Object, ObjectKind, ObjectSection};
 use unicorn_engine::{
     RegisterARM64, Unicorn,
@@ -13,8 +15,8 @@ const INSTRUCTION_LIMIT: usize = 1024;
 
 fn main() -> ExitCode {
     match run() {
-        Ok(value) => {
-            println!("{value}");
+        Ok(output) => {
+            println!("{output}");
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -24,11 +26,23 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<u64, String> {
+fn run() -> Result<String, String> {
     let mut args = env::args_os().skip(1);
     let Some(path) = args.next() else {
-        return Err("usage: recarve <arm64-mach-o-object> <u64-argument>".into());
+        return Err(concat!(
+            "usage: recarve inspect <mach-o-file>\n",
+            "       recarve <arm64-mach-o-object> <u64-argument>"
+        )
+        .into());
     };
+    if path == "inspect" {
+        let path = args.next().ok_or("usage: recarve inspect <mach-o-file>")?;
+        if args.next().is_some() {
+            return Err("inspect expects one Mach-O file".into());
+        }
+        let bytes = fs::read(&path).map_err(|error| format!("cannot read {path:?}: {error}"))?;
+        return inspect::describe(&bytes).map_err(|error| format!("{path:?}: {error}"));
+    }
     let input = args
         .next()
         .and_then(|value| value.to_str()?.parse::<u64>().ok())
@@ -38,7 +52,11 @@ fn run() -> Result<u64, String> {
     }
 
     let bytes = fs::read(&path).map_err(|error| format!("cannot read {path:?}: {error}"))?;
-    let image = object::File::parse(bytes.as_slice()).map_err(|error| error.to_string())?;
+    run_function(&bytes, input).map(|value| value.to_string())
+}
+
+fn run_function(bytes: &[u8], input: u64) -> Result<u64, String> {
+    let image = object::File::parse(bytes).map_err(|error| error.to_string())?;
     if image.format() != BinaryFormat::MachO
         || image.architecture() != Architecture::Aarch64
         || image.kind() != ObjectKind::Relocatable

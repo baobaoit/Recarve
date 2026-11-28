@@ -1,6 +1,15 @@
 # Recarve
 A runtime for macOS ARM64 apps on x86_64.
 
+Inspect the ARM64 slice of a thin or Universal Mach-O file:
+
+```sh
+cargo run -- inspect ./jq-macos-arm64
+```
+
+The report includes segment addresses and permissions, `LC_MAIN`, the dynamic
+loader, linked libraries, and dynamic fixup metadata when present.
+
 ## ARM64 execution probe
 
 The `macOS ARM64 reference` workflow builds and calls a small ARM64 function
