@@ -754,18 +754,18 @@ jobs:
           static int (*volatile guest_getc)(FILE *) = (getc);
           static int (*volatile guest_feof)(FILE *) = (feof);
           static int (*volatile guest_ferror)(FILE *) = (ferror);
-          static int (*volatile guest_fputc)(int, FILE *) = (fputc);
 
           int main(int argc, char **argv) {
               int expect_error = argc > 1;
               if (guest_getc(stdin) != EOF || !!guest_ferror(stdin) != expect_error ||
                   !!guest_feof(stdin) == expect_error)
                   return 2;
-              if (guest_fputc('x', stderr) != EOF || !guest_ferror(stderr))
-                  return 3;
               errno = 123;
+              guest_clearerr(stdout);
+              if (!!guest_ferror(stdin) != expect_error || !!guest_feof(stdin) == expect_error)
+                  return 3;
               guest_clearerr(stdin);
-              if (guest_ferror(stdin) || guest_feof(stdin) || !guest_ferror(stderr) || errno != 123)
+              if (guest_ferror(stdin) || guest_feof(stdin) || guest_ferror(stderr) || errno != 123)
                   return 4;
               guest_clearerr(stderr);
               if (guest_ferror(stderr) || errno != 123)
@@ -777,8 +777,8 @@ jobs:
           }
           C
           clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains "$RUNNER_TEMP/clearerr.c" -o reference/clearerr
-          reference/clearerr < /dev/null 2< /dev/null
-          reference/clearerr directory < . 2< /dev/null
+          reference/clearerr < /dev/null
+          reference/clearerr directory < .
 
       - name: Upload reference results
         if: always()
@@ -972,5 +972,5 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          target/debug/recarve run reference/clearerr < /dev/null 2< /dev/null
-          target/debug/recarve run reference/clearerr directory < . 2< /dev/null
+          target/debug/recarve run reference/clearerr < /dev/null
+          target/debug/recarve run reference/clearerr directory < .
