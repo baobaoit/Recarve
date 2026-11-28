@@ -15,6 +15,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Capture native jq behavior
+        id: step_01_capture_native_jq_behavior
         shell: bash
         run: |
           set -euo pipefail
@@ -47,6 +48,7 @@ jobs:
           printf '42\n' | diff - reference/stdout.txt
 
       - name: Capture an isolated ARM64 function
+        id: step_02_capture_an_isolated_arm64_function
         shell: bash
         run: |
           set -euo pipefail
@@ -75,6 +77,7 @@ jobs:
           printf '50\n' | diff - reference/add42-stdout.txt
 
       - name: Capture a Mach-O executable exit status
+        id: step_03_capture_a_mach_o_executable_exit_status
         shell: bash
         run: |
           set -euo pipefail
@@ -104,6 +107,7 @@ jobs:
           test "$status" -eq 42
 
       - name: Capture native ARM64 _write output
+        id: step_04_capture_native_arm64_write_output
         shell: bash
         run: |
           set -euo pipefail
@@ -152,6 +156,7 @@ jobs:
           diff -u reference/write-stdout.txt reference/write-chained.txt
 
       - name: Capture native arguments and stdin
+        id: step_05_capture_native_arguments_and_stdin
         shell: bash
         run: |
           set -euo pipefail
@@ -187,6 +192,7 @@ jobs:
           printf 'guest argv: ' | cmp - reference/echo-empty.bin
 
       - name: Capture native stdio behavior
+        id: step_06_capture_native_stdio_behavior
         shell: bash
         run: |
           set -euo pipefail
@@ -218,6 +224,7 @@ jobs:
           test ! -s reference/stdio-empty.bin
 
       - name: Capture native block reads and stdio status
+        id: step_07_capture_native_block_reads_and_stdio_status
         shell: bash
         run: |
           set -euo pipefail
@@ -265,6 +272,7 @@ jobs:
           reference/block-stdio error < .
 
       - name: Capture native guest heap behavior
+        id: step_08_capture_native_guest_heap_behavior
         shell: bash
         run: |
           set -euo pipefail
@@ -321,6 +329,7 @@ jobs:
           printf 'heap ok\n' | cmp - reference/heap-output.txt
 
       - name: Capture native memory and string operations
+        id: step_09_capture_native_memory_and_string_operations
         shell: bash
         run: |
           set -euo pipefail
@@ -384,6 +393,7 @@ jobs:
           printf 'memory ok\n' | cmp - reference/memory-output.txt
 
       - name: Capture native C locale tables and rune classification
+        id: step_10_capture_native_c_locale_tables_and_rune_classification
         shell: bash
         run: |
           set -euo pipefail
@@ -433,6 +443,7 @@ jobs:
           test "$(wc -c < reference/locale-output.bin | tr -d ' ')" = 3208
 
       - name: Capture native process and stack diagnostics
+        id: step_11_capture_native_process_and_stack_diagnostics
         shell: bash
         run: |
           set -euo pipefail
@@ -487,6 +498,7 @@ jobs:
             reference/process-assert.err
 
       - name: Capture native Darwin errno behavior
+        id: step_12_capture_native_darwin_errno_behavior
         shell: bash
         run: |
           set -euo pipefail
@@ -546,6 +558,7 @@ jobs:
           reference/errno directory < .
 
       - name: Capture native ARM64 math behavior
+        id: step_13_capture_native_arm64_math_behavior
         shell: bash
         run: |
           set -euo pipefail
@@ -611,6 +624,7 @@ jobs:
           printf 'math ok\n' | cmp - reference/math-output.txt
 
       - name: Capture native stdout and stderr routing
+        id: step_14_capture_native_stdout_and_stderr_routing
         shell: bash
         run: |
           set -euo pipefail
@@ -647,6 +661,7 @@ jobs:
           printf 'err:\377\000!\n' | cmp - reference/standard-err.bin
 
       - name: Capture native atexit callback order and statuses
+        id: step_15_capture_native_atexit_callback_order_and_statuses
         shell: bash
         run: |
           set -euo pipefail
@@ -704,6 +719,7 @@ jobs:
           cmp reference/callback-immediate.out reference/callback-abort.out
 
       - name: Capture native integer parsing
+        id: step_16_capture_native_integer_parsing
         shell: bash
         run: |
           set -euo pipefail
@@ -743,6 +759,7 @@ jobs:
           reference/integer
 
       - name: Capture native clearerr behavior
+        id: step_17_capture_native_clearerr_behavior
         shell: bash
         run: |
           set -euo pipefail
@@ -781,6 +798,7 @@ jobs:
           reference/clearerr directory < .
 
       - name: Capture native descriptor closing
+        id: step_18_capture_native_descriptor_closing
         shell: bash
         run: |
           set -euo pipefail
@@ -821,26 +839,138 @@ jobs:
           test ! -s reference/descriptors.out
           printf 'stderr ok\n' | cmp - reference/descriptors.err
 
+      - name: Capture native dirname behavior
+        id: step_19_capture_native_dirname_behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/dirname.c" <<'C'
+          #include <errno.h>
+          #include <libgen.h>
+          #include <unistd.h>
+
+          extern char *darwin_dirname(const char *) __asm("_dirname");
+          static char *(*volatile guest_dirname)(const char *) = darwin_dirname;
+          static ssize_t (*volatile guest_write)(int, const void *, size_t) = write;
+
+          static int check(const char *path, const char *expected) {
+              char *actual = guest_dirname(path);
+              if (!actual)
+                  return 0;
+              /* Compare bytes without adding strcmp to the fixture imports. */
+              size_t i = 0;
+              while (actual[i] == expected[i] && actual[i] != '\0')
+                  ++i;
+              return actual[i] == expected[i];
+          }
+
+          int main(void) {
+              if (!check(NULL, ".") || !check("", ".") || !check("file", ".") ||
+                  !check("///", "/") || !check("//file", "/") ||
+                  !check("a//b///c/", "a//b") || !check("/parent//child", "/parent") ||
+                  !check("caf\303\251/item", "caf\303\251"))
+                  return 2;
+              char path[1027];
+              for (size_t i = 0; i < 1024; ++i)
+                  path[i] = 'a';
+              path[1024] = '/';
+              path[1025] = 'b';
+              path[1026] = '\0';
+              errno = 0;
+              if (guest_dirname(path) != NULL || errno != ENAMETOOLONG)
+                  return 3;
+              return guest_write(1, "dirname ok\n", 11) == 11 ? 0 : 4;
+          }
+          C
+          clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains "$RUNNER_TEMP/dirname.c" -o reference/dirname
+          reference/dirname > reference/dirname-output.txt
+          printf 'dirname ok\n' | cmp - reference/dirname-output.txt
+
       - name: Upload reference results
+        id: step_20_upload_reference_results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: macos-arm64-reference
           path: reference/
 
+      - &write_summary
+        name: Write job summary
+        if: always()
+        shell: bash
+        env:
+          STEP_RESULTS: ${{ toJSON(steps) }}
+          JOB_STATUS: ${{ job.status }}
+          REFERENCE_ARTIFACT: ${{ steps.step_20_upload_reference_results.outputs.artifact-url }}
+        run: |
+          python3 - <<'PY'
+          import html
+          import json
+          import os
+          from pathlib import Path
+          import platform
+
+          job = os.environ["GITHUB_JOB"]
+          steps = json.loads(os.environ["STEP_RESULTS"])
+          output = [
+              f"## {job}",
+              "",
+              f"**Result:** {os.environ['JOB_STATUS']}  ",
+              f"**Runner:** {platform.system()} {platform.release()} ({platform.machine()})  ",
+              f"**Commit:** `{os.environ['GITHUB_SHA']}`",
+              "",
+              "| Step | Outcome |",
+              "| --- | --- |",
+          ]
+          for key, result in sorted(steps.items()):
+              if key.startswith("step_"):
+                  _, number, name = key.split("_", 2)
+                  output.append(f"| {int(number)}. {name.replace('_', ' ')} | {result.get('outcome', 'unknown')} |")
+
+          samples = {
+              "jq version": "reference/version.txt",
+              "jq filter": "reference/filter.txt",
+              "Native jq output": "reference/stdout.txt",
+              "Native add42 result": "reference/add42-stdout.txt",
+              "Native exit42 status": "reference/exit42-status.txt",
+              "Recarve add42 result": "x86-stdout.txt",
+              "Recarve exit42 status": "x86-exit-status.txt",
+              "Recarve dirname output": "dirname-output.txt",
+          }
+          values = []
+          for label, filename in samples.items():
+              path = Path(filename)
+              if path.is_file():
+                  value = html.escape(path.read_bytes()[:120].decode(errors="replace").strip())
+                  values.append(f"- {label}: <code>{value}</code>")
+          if values:
+              output.extend(["", "### Captured values", "", *values])
+          artifact = os.environ.get("REFERENCE_ARTIFACT")
+          if artifact:
+              output.extend(["", f"[Download native reference artifacts]({artifact})"])
+          output.extend(["", "Expand any step in the job log for its commands and full output."])
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("\n".join(output) + "\n")
+          PY
+
   compare-x86:
     needs: reference
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out Recarve
+        id: step_01_check_out_recarve
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - name: Download native reference artifacts
+        id: step_02_download_native_reference_artifacts
+        uses: actions/download-artifact@v4
         with:
           name: macos-arm64-reference
           path: reference
       - name: Compare Recarve with the native ARM64 result
+        id: step_03_compare_recarve_with_the_native_arm64_result
         shell: bash
         run: |
           set -euo pipefail
@@ -849,14 +979,17 @@ jobs:
           diff -u reference/add42-stdout.txt x86-stdout.txt
 
       - name: Compare Mach-O executable exit status
+        id: step_04_compare_mach_o_executable_exit_status
         shell: bash
         run: |
           set -euo pipefail
           status=0
           target/debug/recarve run reference/exit42 || status=$?
-          printf '%s\n' "$status" | diff -u reference/exit42-status.txt -
+          printf '%s\n' "$status" > x86-exit-status.txt
+          diff -u reference/exit42-status.txt x86-exit-status.txt
 
       - name: Compare linked _write output
+        id: step_05_compare_linked_write_output
         shell: bash
         run: |
           set -euo pipefail
@@ -868,6 +1001,7 @@ jobs:
           diff -u reference/write-chained.txt write-chained.txt
 
       - name: Compare jq Mach-O metadata with otool
+        id: step_06_compare_jq_mach_o_metadata_with_otool
         shell: bash
         run: |
           set -euo pipefail
@@ -901,6 +1035,7 @@ jobs:
           sed '1,3d' jq-inspect.txt | diff -u jq-otool.txt -
 
       - name: Compare arguments, stdin, and jq import inventory
+        id: step_07_compare_arguments_stdin_and_jq_import_inventory
         shell: bash
         run: |
           set -euo pipefail
@@ -914,6 +1049,7 @@ jobs:
           diff -u jq-nm-symbols.txt jq-inspect-symbols.txt
 
       - name: Compare stdio, binary bytes, and EOF
+        id: step_08_compare_stdio_binary_bytes_and_eof
         shell: bash
         run: |
           set -euo pipefail
@@ -923,6 +1059,7 @@ jobs:
           cmp reference/stdio-empty.bin stdio-empty.bin
 
       - name: Compare block reads and stdio status
+        id: step_09_compare_block_reads_and_stdio_status
         shell: bash
         run: |
           set -euo pipefail
@@ -933,6 +1070,7 @@ jobs:
           target/debug/recarve run reference/block-stdio error < .
 
       - name: Compare guest heap behavior
+        id: step_10_compare_guest_heap_behavior
         shell: bash
         run: |
           set -euo pipefail
@@ -940,6 +1078,7 @@ jobs:
           cmp reference/heap-output.txt heap-output.txt
 
       - name: Compare guest memory and string operations
+        id: step_11_compare_guest_memory_and_string_operations
         shell: bash
         run: |
           set -euo pipefail
@@ -952,6 +1091,7 @@ jobs:
           grep -F '__memcpy_chk size exceeds the destination capacity' memory-error.txt
 
       - name: Compare C locale tables and rune classification
+        id: step_12_compare_c_locale_tables_and_rune_classification
         shell: bash
         run: |
           set -euo pipefail
@@ -959,6 +1099,7 @@ jobs:
           cmp reference/locale-output.bin locale-output.bin
 
       - name: Compare process and stack diagnostics
+        id: step_13_compare_process_and_stack_diagnostics
         shell: bash
         run: |
           set -euo pipefail
@@ -972,6 +1113,7 @@ jobs:
           grep -F 'Stack protection failure in guest' process-stack.err
 
       - name: Compare Darwin errno behavior
+        id: step_14_compare_darwin_errno_behavior
         shell: bash
         run: |
           set -euo pipefail
@@ -980,6 +1122,7 @@ jobs:
           target/debug/recarve run reference/errno directory < .
 
       - name: Compare ARM64 math ABI and special values
+        id: step_15_compare_arm64_math_abi_and_special_values
         shell: bash
         run: |
           set -euo pipefail
@@ -987,6 +1130,7 @@ jobs:
           cmp reference/math-output.txt math-output.txt
 
       - name: Compare stdout and stderr routing
+        id: step_16_compare_stdout_and_stderr_routing
         shell: bash
         run: |
           set -euo pipefail
@@ -995,6 +1139,7 @@ jobs:
           cmp reference/standard-err.bin standard-err.bin
 
       - name: Compare atexit callback order and statuses
+        id: step_17_compare_atexit_callback_order_and_statuses
         shell: bash
         run: |
           set -euo pipefail
@@ -1006,10 +1151,12 @@ jobs:
           done
 
       - name: Compare Darwin integer parsing
+        id: step_18_compare_darwin_integer_parsing
         shell: bash
         run: target/debug/recarve run reference/integer
 
       - name: Compare clearerr behavior
+        id: step_19_compare_clearerr_behavior
         shell: bash
         run: |
           set -euo pipefail
@@ -1017,9 +1164,20 @@ jobs:
           target/debug/recarve run reference/clearerr directory < .
 
       - name: Compare descriptor closing
+        id: step_20_compare_descriptor_closing
         shell: bash
         run: |
           set -euo pipefail
           target/debug/recarve run reference/descriptors < /dev/null > descriptors.out 2> descriptors.err
           cmp reference/descriptors.out descriptors.out
           cmp reference/descriptors.err descriptors.err
+
+      - name: Compare Darwin dirname behavior
+        id: step_21_compare_darwin_dirname_behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          target/debug/recarve run reference/dirname > dirname-output.txt
+          cmp reference/dirname-output.txt dirname-output.txt
+
+      - *write_summary

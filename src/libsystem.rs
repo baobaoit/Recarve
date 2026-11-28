@@ -43,7 +43,8 @@ const ATOI_ADDRESS: u64 = IMMEDIATE_EXIT_ADDRESS + 4;
 const STRTOL_ADDRESS: u64 = ATOI_ADDRESS + 4;
 const CLEARERR_ADDRESS: u64 = STRTOL_ADDRESS + 4;
 const CLOSE_ADDRESS: u64 = CLEARERR_ADDRESS + 4;
-pub(crate) const MATH_BASE: u64 = CLOSE_ADDRESS + 4;
+const DIRNAME_ADDRESS: u64 = CLOSE_ADDRESS + 4;
+pub(crate) const MATH_BASE: u64 = DIRNAME_ADDRESS + 4;
 pub(crate) const STDIN_SLOT: u64 = WRITE_ADDRESS - PAGE_SIZE;
 const STDOUT_SLOT: u64 = STDIN_SLOT + 8;
 const STDIN_FILE: u64 = STDOUT_SLOT + 8;
@@ -118,6 +119,7 @@ pub fn symbol_address(name: &[u8]) -> Option<u64> {
         b"___stderrp" => Some(STDERR_SLOT),
         b"_atoi" => Some(ATOI_ADDRESS),
         b"_strtol" => Some(STRTOL_ADDRESS),
+        b"_dirname" => Some(DIRNAME_ADDRESS),
         _ => math::symbol_address(name),
     }
 }
@@ -135,12 +137,13 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     locale::install(cpu)?;
     process::install(cpu)?;
     errno::install(cpu)?;
+    crate::path::install(cpu)?;
     cpu.mem_protect(STDIN_SLOT, PAGE_SIZE, Prot::READ)
         .map_err(unicorn_error)?;
 
     cpu.mem_map(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
-    let bridges: [(u64, Bridge); 36] = [
+    let bridges: [(u64, Bridge); 37] = [
         (WRITE_ADDRESS, write_descriptor),
         (READ_ADDRESS, read_descriptor),
         (GETC_ADDRESS, getc),
@@ -150,6 +153,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         (FERROR_ADDRESS, ferror),
         (CLEARERR_ADDRESS, clearerr),
         (CLOSE_ADDRESS, close_descriptor),
+        (DIRNAME_ADDRESS, crate::path::dirname),
         (FPUTC_ADDRESS, fputc),
         (FPUTS_ADDRESS, fputs),
         (FFLUSH_ADDRESS, fflush),

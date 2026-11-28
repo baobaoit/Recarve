@@ -9,6 +9,7 @@ mod locale;
 mod math;
 mod memory;
 mod number;
+mod path;
 mod process;
 
 use object::{Architecture, BinaryFormat, Object, ObjectKind, ObjectSection};
