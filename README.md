@@ -92,3 +92,11 @@ x86_64 for version reporting, basic JSON filters, raw output, null input, and a
 compile error. Recarve reports an unsupported strong chained import when the
 guest tries to access it. The runtime currently uses one guest thread and has
 partial Darwin stdio, filesystem, and format-string support.
+
+The **jq 1.8.1 compatibility matrix** workflow runs the nine upstream release
+test groups on macOS ARM64 and through Recarve on Linux, Windows, and macOS Intel.
+It also compares independent CLI cases byte for byte (stdout and stderr) and
+checks their exit codes. Each job publishes a Summary table and artifacts with
+the raw logs and JSON results. A matrix failure identifies a compatibility gap
+or a failure before the test could run. Upstream shell drivers can stop within
+a group after their first failing check.

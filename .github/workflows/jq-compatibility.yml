@@ -1,0 +1,150 @@
+name: jq 1.8.1 compatibility matrix
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - recarve/arm64-probe
+    paths:
+      - .github/workflows/jq-compatibility.yml
+      - scripts/jq_compat.py
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: '1'
+  JQ_SOURCE_COMMIT: 4467af7068b1bcd7f882defff6e7ea674c5357f4
+
+jobs:
+  native:
+    name: Native jq · macOS ARM64
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download the upstream release
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          mkdir -p jq-release
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-macos-arm64 \
+            --output jq-release/jq-macos-arm64
+          chmod u+x jq-release/jq-macos-arm64
+      - name: Check out release test sources
+        uses: actions/checkout@v4
+        with:
+          repository: jqlang/jq
+          ref: ${{ env.JQ_SOURCE_COMMIT }}
+          path: jq-source
+          persist-credentials: false
+      - name: Run jq release suites natively
+        run: python scripts/jq_compat.py collect --source jq-source --binary jq-release/jq-macos-arm64 --report native-report
+      - name: Upload baseline binary, logs and results
+        id: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jq-macos-arm64-baseline
+          path: |
+            jq-release/
+            native-report/
+          if-no-files-found: error
+      - name: Publish native summary
+        if: always()
+        env:
+          JQ_REPORT_ARTIFACT: ${{ steps.upload.outputs.artifact-url }}
+        run: python scripts/jq_compat.py summarize --report native-report
+
+  compare:
+    name: Recarve · ${{ matrix.target }} x86_64
+    needs: native
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: Linux
+            runner: ubuntu-24.04
+            binary: target/release/recarve
+          - target: Windows
+            runner: windows-2025
+            binary: target/release/recarve.exe
+          - target: macOS Intel
+            runner: macos-15-intel
+            binary: target/release/recarve
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify runner architecture
+        run: python -c "import platform, sys; print(platform.machine()); sys.exit(platform.machine().lower() not in ('x86_64', 'amd64'))"
+      - name: Check out release test sources
+        uses: actions/checkout@v4
+        with:
+          repository: jqlang/jq
+          ref: ${{ env.JQ_SOURCE_COMMIT }}
+          path: jq-source
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: jq-macos-arm64-baseline
+          path: baseline
+      - name: Locate libclang on Mac Intel
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'LIBCLANG_PATH=%s\n' "$(dirname "$(xcrun --find clang)")/../lib" >> "$GITHUB_ENV"
+      - name: Locate libclang on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
+          if (Test-Path (Join-Path $llvm 'libclang.dll')) {
+            "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+          }
+      - name: Build Recarve
+        id: build
+        run: cargo build --release --locked
+      - name: Run the same release suites through Recarve
+        id: collect
+        run: python scripts/jq_compat.py collect --source jq-source --binary baseline/jq-release/jq-macos-arm64 --recarve ${{ matrix.binary }} --report target-report
+      - name: Upload target logs and results
+        id: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jq-recarve-${{ matrix.runner }}-report
+          path: target-report/
+          if-no-files-found: ignore
+      - name: Publish comparison summary
+        if: always()
+        shell: bash
+        env:
+          JQ_REPORT_ARTIFACT: ${{ steps.upload.outputs.artifact-url }}
+          BUILD_STATUS: ${{ steps.build.outcome }}
+          COLLECT_STATUS: ${{ steps.collect.outcome }}
+        run: |
+          if [ ! -f target-report/results.json ]; then
+            {
+              printf '## jq compatibility · %s\n\n' "$RUNNER_OS"
+              printf '| Stage | Outcome |\n| --- | --- |\n'
+              printf '| Build Recarve | %s |\n| Collect jq results | %s |\n' "$BUILD_STATUS" "$COLLECT_STATUS"
+              printf '\nSee the job logs for the failure before comparison.\n'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          python scripts/jq_compat.py summarize --report target-report --baseline baseline/native-report
