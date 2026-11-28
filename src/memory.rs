@@ -106,10 +106,19 @@ pub fn compare(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
 pub fn string_length(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let address = cpu.reg_read(X0).map_err(unicorn_error)?;
+    let length = c_string_length(cpu, address, MAX_RANGE)?;
+    cpu.reg_write(X0, length).map_err(unicorn_error)
+}
+
+pub fn c_string_length(
+    cpu: &Unicorn<'_, RuntimeData>,
+    address: u64,
+    limit: u64,
+) -> Result<u64, String> {
     let regions = cpu.mem_regions().map_err(unicorn_error)?;
     let mut buffer = [0; CHUNK];
     let mut length = 0;
-    while length < MAX_RANGE {
+    while length < limit {
         let cursor = address
             .checked_add(length)
             .ok_or("strlen address overflows")?;
@@ -120,17 +129,15 @@ pub fn string_length(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
             })
             .ok_or("strlen reached unreadable guest memory")?;
         let count = (region.end - cursor).min(CHUNK as u64 - 1) + 1;
-        let count = count.min(MAX_RANGE - length) as usize;
+        let count = count.min(limit - length) as usize;
         let bytes = &mut buffer[..count];
         cpu.mem_read(cursor, bytes).map_err(unicorn_error)?;
         if let Some(end) = bytes.iter().position(|byte| *byte == 0) {
-            return cpu
-                .reg_write(X0, length + end as u64)
-                .map_err(unicorn_error);
+            return Ok(length + end as u64);
         }
         length += count as u64;
     }
-    Err("strlen exceeded the 64 MiB scan limit".into())
+    Err(format!("C string exceeded the {limit}-byte scan limit"))
 }
 
 pub fn validate_buffer(

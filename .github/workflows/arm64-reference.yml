@@ -432,6 +432,60 @@ jobs:
           LC_ALL=C LANG=C reference/locale > reference/locale-output.bin
           test "$(wc -c < reference/locale-output.bin | tr -d ' ')" = 3208
 
+      - name: Capture native process and stack diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          cat > "$RUNNER_TEMP/process.c" <<'C'
+          #include <stdlib.h>
+
+          extern int fixture_probe(int);
+          extern void assert_routine(const char *, const char *, int, const char *) __asm("___assert_rtn");
+          extern void stack_failure(void) __asm("___stack_chk_fail");
+          static void (*volatile guest_assert)(const char *, const char *, int, const char *) = assert_routine;
+          static void (*volatile guest_stack_fail)(void) = stack_failure;
+          static void (*volatile guest_abort)(void) = abort;
+
+          int main(int argc, char **argv) {
+              if (argc == 1)
+                  return fixture_probe(7) == 7 ? 0 : 2;
+              switch (argv[1][0]) {
+                  case 'a': guest_assert("fixture", "fixture.c", 42, "fixture assertion"); break;
+                  case 's': guest_stack_fail(); break;
+                  case 'b': guest_abort(); break;
+              }
+              return 3;
+          }
+          C
+          cat > "$RUNNER_TEMP/process-probe.s" <<'ASM'
+          .text
+          .globl _fixture_probe
+          .p2align 2
+          _fixture_probe:
+              stp x29, x30, [sp, #-16]!
+              mov x29, sp
+              mov x9, #32768
+              adrp x10, ___chkstk_darwin@GOTPAGE
+              ldr x10, [x10, ___chkstk_darwin@GOTPAGEOFF]
+              blr x10
+              ldp x29, x30, [sp], #16
+              ret
+          ASM
+          clang -arch arm64 -O0 -fstack-protector-all -Wl,-fixup_chains \
+            "$RUNNER_TEMP/process.c" "$RUNNER_TEMP/process-probe.s" -o reference/process
+          nm -u reference/process > reference/process-imports.txt
+          grep -F '___stack_chk_guard' reference/process-imports.txt
+          reference/process
+          for scenario in assert stack boom; do
+            status=0
+            reference/process "$scenario" 2> "reference/process-$scenario.err" || status=$?
+            test "$status" -eq 134
+            printf '%s\n' "$status" > "reference/process-$scenario.status"
+          done
+          grep -F 'Assertion failed: (fixture assertion), function fixture, file fixture.c, line 42.' \
+            reference/process-assert.err
+
       - name: Upload reference results
         if: always()
         uses: actions/upload-artifact@v4
@@ -568,3 +622,16 @@ jobs:
           set -euo pipefail
           target/debug/recarve run reference/locale > locale-output.bin
           cmp reference/locale-output.bin locale-output.bin
+
+      - name: Compare process and stack diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          target/debug/recarve run reference/process
+          for scenario in assert stack boom; do
+            status=0
+            target/debug/recarve run reference/process "$scenario" 2> "process-$scenario.err" || status=$?
+            printf '%s\n' "$status" | diff -u "reference/process-$scenario.status" -
+          done
+          diff -u reference/process-assert.err process-assert.err
+          grep -F 'Stack protection failure in guest' process-stack.err

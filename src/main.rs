@@ -6,6 +6,7 @@ mod inspect;
 mod libsystem;
 mod locale;
 mod memory;
+mod process;
 
 use object::{Architecture, BinaryFormat, Object, ObjectKind, ObjectSection};
 use unicorn_engine::{

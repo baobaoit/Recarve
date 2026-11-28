@@ -16,8 +16,8 @@ use crate::{
     unicorn_error,
 };
 
-const STACK_ADDRESS: u64 = 0x7fff_0000_0000;
-const STACK_SIZE: u64 = 64 * 1024;
+pub(crate) const STACK_ADDRESS: u64 = 0x7fff_0000_0000;
+pub(crate) const STACK_SIZE: u64 = 64 * 1024;
 const RETURN_ADDRESS: u64 = STACK_ADDRESS - PAGE_SIZE;
 const MAX_IMAGE_SIZE: u64 = 256 * 1024 * 1024;
 const INSTRUCTION_LIMIT: usize = 100_000;
@@ -218,6 +218,9 @@ pub fn run(bytes: &[u8], args: &[OsString]) -> Result<u8, MachOError> {
         return Err(error.into());
     }
     outcome.map_err(unicorn_error)?;
+    if let Some(status) = cpu.get_data().exit_status {
+        return Ok(status);
+    }
     if cpu.reg_read(RegisterARM64::PC).map_err(unicorn_error)? != RETURN_ADDRESS {
         return Err("LC_MAIN did not return within the instruction limit".into());
     }

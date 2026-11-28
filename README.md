@@ -31,6 +31,9 @@ buffer or string scan to 64 MiB.
 The Darwin `C` locale exposes `_DefaultRuneLocale` and `__maskrune`.
 `setlocale` supports queries and selection of `C` with the empty guest
 environment.
+The runtime provides a per-execution stack guard, checks stack probes against
+the guest stack mapping, and reports guest assertions or stack check failures
+on stderr. Guest aborts produce exit status 134.
 The workflow compares their results with native ARM64 fixtures for legacy
 eager binds and `DYLD_CHAINED_PTR_64_OFFSET` binds and rebases. Legacy rebases,
 weak and lazy binds, other chained pointer formats, Darwin syscalls, and

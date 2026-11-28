@@ -2,7 +2,7 @@ use std::io::{self, Read, Write};
 
 use unicorn_engine::{RegisterARM64, Unicorn, unicorn_const::Prot};
 
-use crate::{PAGE_SIZE, heap, locale, memory, memory::validate_buffer, unicorn_error};
+use crate::{PAGE_SIZE, heap, locale, memory, memory::validate_buffer, process, unicorn_error};
 
 pub const LIBSYSTEM_PATH: &[u8] = b"/usr/lib/libSystem.B.dylib";
 const WRITE_ADDRESS: u64 = 0x7ffe_ffff_e000;
@@ -25,6 +25,10 @@ const BZERO_ADDRESS: u64 = STRLEN_ADDRESS + 4;
 const MEMCPY_CHK_ADDRESS: u64 = BZERO_ADDRESS + 4;
 const MASKRUNE_ADDRESS: u64 = MEMCPY_CHK_ADDRESS + 4;
 const SETLOCALE_ADDRESS: u64 = MASKRUNE_ADDRESS + 4;
+const ASSERT_ADDRESS: u64 = SETLOCALE_ADDRESS + 4;
+const STACK_PROBE_ADDRESS: u64 = ASSERT_ADDRESS + 4;
+const STACK_FAIL_ADDRESS: u64 = STACK_PROBE_ADDRESS + 4;
+const ABORT_ADDRESS: u64 = STACK_FAIL_ADDRESS + 4;
 pub(crate) const STDIN_SLOT: u64 = WRITE_ADDRESS - PAGE_SIZE;
 const STDOUT_SLOT: u64 = STDIN_SLOT + 8;
 const STDIN_FILE: u64 = STDOUT_SLOT + 8;
@@ -35,6 +39,7 @@ const MAX_IO: usize = 1024 * 1024;
 #[derive(Default)]
 pub struct RuntimeData {
     pub bridge_error: Option<String>,
+    pub exit_status: Option<u8>,
     pub heap: heap::Heap,
     stdin_eof: bool,
     stdin_error: bool,
@@ -72,6 +77,11 @@ pub fn symbol_address(name: &[u8]) -> Option<u64> {
         b"__DefaultRuneLocale" => Some(locale::RUNE_LOCALE_ADDRESS),
         b"___maskrune" => Some(MASKRUNE_ADDRESS),
         b"_setlocale" => Some(SETLOCALE_ADDRESS),
+        b"___assert_rtn" => Some(ASSERT_ADDRESS),
+        b"___chkstk_darwin" => Some(STACK_PROBE_ADDRESS),
+        b"___stack_chk_fail" => Some(STACK_FAIL_ADDRESS),
+        b"___stack_chk_guard" => Some(process::STACK_GUARD_ADDRESS),
+        b"_abort" => Some(ABORT_ADDRESS),
         b"___stdinp" => Some(STDIN_SLOT),
         b"___stdoutp" => Some(STDOUT_SLOT),
         _ => None,
@@ -87,12 +97,13 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     cpu.mem_write(STDOUT_SLOT, &STDOUT_FILE.to_le_bytes())
         .map_err(unicorn_error)?;
     locale::install(cpu)?;
+    process::install(cpu)?;
     cpu.mem_protect(STDIN_SLOT, PAGE_SIZE, Prot::READ)
         .map_err(unicorn_error)?;
 
     cpu.mem_map(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
-    let bridges: [(u64, Bridge); 20] = [
+    let bridges: [(u64, Bridge); 24] = [
         (WRITE_ADDRESS, |cpu| Stream::Stdout.transfer(cpu)),
         (READ_ADDRESS, |cpu| Stream::Stdin.transfer(cpu)),
         (GETC_ADDRESS, getc),
@@ -113,6 +124,10 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         (MEMCPY_CHK_ADDRESS, memory::checked_copy),
         (MASKRUNE_ADDRESS, locale::mask_rune),
         (SETLOCALE_ADDRESS, locale::set_locale),
+        (ASSERT_ADDRESS, process::assertion),
+        (STACK_PROBE_ADDRESS, process::stack_probe),
+        (STACK_FAIL_ADDRESS, process::stack_fail),
+        (ABORT_ADDRESS, process::abort),
     ];
     for (address, bridge) in bridges {
         cpu.mem_write(address, &ARM64_RET).map_err(unicorn_error)?;
