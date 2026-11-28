@@ -16,6 +16,7 @@ pub const EBADF: i32 = 9;
 pub const ENOMEM: i32 = 12;
 pub const EFAULT: i32 = 14;
 pub const EINVAL: i32 = 22;
+pub const ERANGE: i32 = 34;
 
 pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     cpu.mem_map(CELL, PAGE_SIZE, Prot::READ | Prot::WRITE)

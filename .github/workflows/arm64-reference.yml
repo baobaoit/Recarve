@@ -703,6 +703,45 @@ jobs:
           printf 'main\n' | cmp - reference/callback-immediate.out
           cmp reference/callback-immediate.out reference/callback-abort.out
 
+      - name: Capture native integer parsing
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/integer.c" <<'C'
+          #include <errno.h>
+          #include <limits.h>
+          #include <stdlib.h>
+
+          static int (*volatile parse_decimal)(const char *) = atoi;
+          static long (*volatile parse_long)(const char *, char **, int) = strtol;
+
+          int main(void) {
+              char *end;
+              const char *invalid = "  +?";
+              errno = 0;
+              if (parse_decimal(" \v-42tail") != -42 ||
+                  parse_long(" -0x7ftail", &end, 0) != -127 || *end != 't' ||
+                  parse_long("0178", &end, 0) != 15 || *end != '8' ||
+                  parse_long("Z?", &end, 36) != 35 || *end != '?' || errno)
+                  return 2;
+              if (parse_long("9223372036854775808!", &end, 10) != LONG_MAX ||
+                  *end != '!' || errno != ERANGE)
+                  return 3;
+              errno = 0;
+              if (parse_long("-9223372036854775808!", &end, 10) != LONG_MIN ||
+                  *end != '!' || errno)
+                  return 4;
+              if (parse_long(invalid, &end, 10) != 0 || end != invalid || errno != EINVAL)
+                  return 5;
+              errno = 0;
+              if (parse_long(invalid, &end, 1) != 0 || end != invalid || errno != EINVAL)
+                  return 6;
+              return 0;
+          }
+          C
+          clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains "$RUNNER_TEMP/integer.c" -o reference/integer
+          reference/integer
+
       - name: Upload reference results
         if: always()
         uses: actions/upload-artifact@v4
@@ -886,3 +925,7 @@ jobs:
             printf '%s\n' "$status" | diff -u "reference/callback-$scenario.status" -
             cmp "reference/callback-$scenario.out" callback-output.txt
           done
+
+      - name: Compare Darwin integer parsing
+        shell: bash
+        run: target/debug/recarve run reference/integer

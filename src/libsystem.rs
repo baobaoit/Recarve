@@ -39,7 +39,9 @@ const FILENO_ADDRESS: u64 = FFLUSH_ADDRESS + 4;
 const ATEXIT_ADDRESS: u64 = FILENO_ADDRESS + 4;
 const EXIT_ADDRESS: u64 = ATEXIT_ADDRESS + 4;
 const IMMEDIATE_EXIT_ADDRESS: u64 = EXIT_ADDRESS + 4;
-pub(crate) const MATH_BASE: u64 = IMMEDIATE_EXIT_ADDRESS + 4;
+const ATOI_ADDRESS: u64 = IMMEDIATE_EXIT_ADDRESS + 4;
+const STRTOL_ADDRESS: u64 = ATOI_ADDRESS + 4;
+pub(crate) const MATH_BASE: u64 = STRTOL_ADDRESS + 4;
 pub(crate) const STDIN_SLOT: u64 = WRITE_ADDRESS - PAGE_SIZE;
 const STDOUT_SLOT: u64 = STDIN_SLOT + 8;
 const STDIN_FILE: u64 = STDOUT_SLOT + 8;
@@ -109,6 +111,8 @@ pub fn symbol_address(name: &[u8]) -> Option<u64> {
         b"___stdinp" => Some(STDIN_SLOT),
         b"___stdoutp" => Some(STDOUT_SLOT),
         b"___stderrp" => Some(STDERR_SLOT),
+        b"_atoi" => Some(ATOI_ADDRESS),
+        b"_strtol" => Some(STRTOL_ADDRESS),
         _ => math::symbol_address(name),
     }
 }
@@ -131,7 +135,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
     cpu.mem_map(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
-    let bridges: [(u64, Bridge); 32] = [
+    let bridges: [(u64, Bridge); 34] = [
         (WRITE_ADDRESS, write_descriptor),
         (READ_ADDRESS, read_descriptor),
         (GETC_ADDRESS, getc),
@@ -146,6 +150,8 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         (ATEXIT_ADDRESS, process::atexit),
         (EXIT_ADDRESS, process::exit),
         (IMMEDIATE_EXIT_ADDRESS, process::immediate_exit),
+        (ATOI_ADDRESS, crate::number::atoi),
+        (STRTOL_ADDRESS, crate::number::strtol),
         (MALLOC_ADDRESS, heap::malloc),
         (CALLOC_ADDRESS, heap::calloc),
         (REALLOC_ADDRESS, heap::realloc),
