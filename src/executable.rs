@@ -1,6 +1,6 @@
 use object::{
     Endianness, NameOrOrdinal, Object, ObjectKind, macho,
-    read::macho::{LoadCommandVariant, Segment},
+    read::macho::{DyldChainedFixups, Fixup, LoadCommandVariant, Segment},
 };
 use unicorn_engine::{
     RegisterARM64, Unicorn,
@@ -34,6 +34,7 @@ pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
     let mut text = None;
     let mut entry = None;
     let mut dyld_info = None;
+    let mut chained_fixups = None;
     let mut dylib_count = 0;
     while let Some(command) = commands.next()? {
         match command.variant()? {
@@ -51,10 +52,15 @@ pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
                     return Err("LC_MAIN requests a larger stack than supported".into());
                 }
             }
-            LoadCommandVariant::LinkeditData(_)
+            LoadCommandVariant::LinkeditData(data)
                 if command.cmd() == macho::LC_DYLD_CHAINED_FIXUPS =>
             {
-                return Err("chained fixups are not supported by run".into());
+                if chained_fixups
+                    .replace(data.chained_fixups(endian, image.data())?)
+                    .is_some()
+                {
+                    return Err("multiple chained fixups commands".into());
+                }
             }
             LoadCommandVariant::DyldInfo(info) => {
                 if dyld_info.replace(info).is_some() {
@@ -94,8 +100,9 @@ pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
             )
             .into());
         }
-        if dyld_info.is_none_or(|info| info.bind_size.get(endian) == 0) {
-            return Err("imported _write has no eager bind stream".into());
+        if chained_fixups.is_none() && dyld_info.is_none_or(|info| info.bind_size.get(endian) == 0)
+        {
+            return Err("imported _write has no binding information".into());
         }
     }
 
@@ -134,6 +141,9 @@ pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
     if let Some(info) = dyld_info {
         let mut binds = info.binds(endian, image.data(), 8)?;
         if let Some(first_bind) = binds.next()? {
+            if chained_fixups.is_some() {
+                return Err("mixed legacy and chained binds are not supported".into());
+            }
             libsystem::install(&mut cpu)?;
             let mut next = Some(first_bind);
             while let Some(bind) = next {
@@ -166,6 +176,17 @@ pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
             }
         }
     }
+    if let Some(fixups) = chained_fixups {
+        apply_chained_fixups(
+            &mut cpu,
+            fixups,
+            &segments,
+            text.vmaddr.get(endian),
+            dylib_count,
+            endian,
+            image.data(),
+        )?;
+    }
 
     cpu.mem_map(STACK_ADDRESS, STACK_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
@@ -193,6 +214,80 @@ pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
         return Err("LC_MAIN did not return within the instruction limit".into());
     }
     Ok(cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)? as u8)
+}
+
+fn apply_chained_fixups(
+    cpu: &mut Unicorn<'_, Option<String>>,
+    fixups: DyldChainedFixups<'_, Endianness>,
+    segments: &[&macho::SegmentCommand64<Endianness>],
+    image_base: u64,
+    dylib_count: u32,
+    endian: Endianness,
+    bytes: &[u8],
+) -> Result<(), MachOError> {
+    let imports = fixups.imports(endian)?.collect::<Result<Vec<_>, _>>()?;
+    let mut bridge_installed = false;
+    for chain in fixups.segments(endian)? {
+        let chain = chain?;
+        let header = chain.header();
+        if header.pointer_format.get(endian) != macho::DYLD_CHAINED_PTR_64_OFFSET {
+            return Err(format!(
+                "unsupported chained pointer format {:?}",
+                header.pointer_format.get(endian)
+            )
+            .into());
+        }
+        if !matches!(header.page_size.get(endian), 0x1000 | 0x4000) {
+            return Err("invalid chained fixup page size".into());
+        }
+        let segment = segments
+            .get(chain.index() as usize)
+            .filter(|segment| segment.name() != b"__PAGEZERO")
+            .ok_or("chained fixups refer to an invalid Mach-O segment")?;
+        let address = segment.vmaddr.get(endian);
+        if address.checked_sub(image_base) != Some(header.segment_offset.get(endian)) {
+            return Err("chained fixups segment offset does not match its Mach-O segment".into());
+        }
+        let data = segment
+            .data(endian, bytes)
+            .map_err(|()| "invalid fixup segment data")?;
+        for fixup in chain.fixups(endian, image_base, data) {
+            let (offset, fixup) = fixup?;
+            let pointer = match fixup {
+                Fixup::Rebase(rebase) if rebase.auth.is_none() => image_base
+                    .checked_add(rebase.target_offset)
+                    .ok_or("chained rebase address overflows")?,
+                Fixup::Bind(bind) if bind.auth.is_none() && bind.addend == 0 => {
+                    let import = imports
+                        .get(bind.ordinal as usize)
+                        .ok_or("invalid chained import ordinal")?;
+                    if import.name != b"_write"
+                        || import.weak_import
+                        || import.addend != 0
+                        || !import
+                            .dylib
+                            .index()
+                            .is_some_and(|index| index <= dylib_count)
+                    {
+                        return Err(format!(
+                            "unsupported chained import {}",
+                            String::from_utf8_lossy(import.name),
+                        )
+                        .into());
+                    }
+                    if !bridge_installed {
+                        libsystem::install(cpu)?;
+                        bridge_installed = true;
+                    }
+                    WRITE_ADDRESS
+                }
+                _ => return Err("unsupported chained fixup".into()),
+            };
+            cpu.mem_write(address + offset, &pointer.to_le_bytes())
+                .map_err(unicorn_error)?;
+        }
+    }
+    Ok(())
 }
 
 fn map_segment(

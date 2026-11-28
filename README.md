@@ -18,10 +18,11 @@ cargo run -- run ./exit42
 
 Recarve maps the executable's segments at their preferred addresses and uses
 the value returned by `LC_MAIN` as the process exit status. It supports an
-empty argument list and an eager pointer bind to `libSystem`'s `_write` for
-stdout. The workflow compares stdout, the write return value, and exit status
-with a native ARM64 fixture. Rebases, chained fixups, weak and lazy binds,
-Darwin syscalls, and guest `errno` remain outside this milestone.
+empty argument list and a pointer bind to `libSystem`'s `_write` for stdout.
+The workflow compares stdout, the write return value, and exit status with
+native ARM64 fixtures for legacy eager binds and `DYLD_CHAINED_PTR_64_OFFSET`
+binds and rebases. Legacy rebases, weak and lazy binds, other chained pointer
+formats, Darwin syscalls, and guest `errno` remain outside this milestone.
 
 ## ARM64 execution probe
 

@@ -107,15 +107,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cat > "$RUNNER_TEMP/write-stdout.s" <<'ASM'
+          cat > "$RUNNER_TEMP/write-stdout.S" <<'ASM'
           .text
           .globl _main
           .p2align 2
           _main:
               stp x29, x30, [sp, #-16]!
               mov x0, #1
+          #ifdef RECARVE_CHAINED
+              adrp x1, message_pointer@PAGE
+              ldr x1, [x1, message_pointer@PAGEOFF]
+          #else
               adrp x1, message@PAGE
               add x1, x1, message@PAGEOFF
+          #endif
               mov x2, #14
               adrp x9, _write@GOTPAGE
               ldr x9, [x9, _write@GOTPAGEOFF]
@@ -127,13 +132,24 @@ jobs:
           .section __TEXT,__const
           message:
               .ascii "Hello, ARM64!\n"
+          #ifdef RECARVE_CHAINED
+          .data
+          .p2align 3
+          message_pointer:
+              .quad message
+          #endif
           ASM
-          clang -arch arm64 -Wl,-no_fixup_chains "$RUNNER_TEMP/write-stdout.s" -o reference/write-stdout
+          clang -arch arm64 -Wl,-no_fixup_chains "$RUNNER_TEMP/write-stdout.S" -o reference/write-stdout
           status=0
           reference/write-stdout > reference/write-stdout.txt || status=$?
           printf '%s\n' "$status" > reference/write-status.txt
           test "$status" -eq 0
           printf 'Hello, ARM64!\n' | diff -u - reference/write-stdout.txt
+          clang -arch arm64 -DRECARVE_CHAINED -Wl,-fixup_chains "$RUNNER_TEMP/write-stdout.S" -o reference/write-chained
+          otool -l reference/write-chained > reference/write-chained-load-commands.txt
+          grep -q 'cmd LC_DYLD_CHAINED_FIXUPS' reference/write-chained-load-commands.txt
+          reference/write-chained > reference/write-chained.txt
+          diff -u reference/write-stdout.txt reference/write-chained.txt
 
       - name: Upload reference results
         if: always()
@@ -178,6 +194,8 @@ jobs:
           target/debug/recarve run reference/write-stdout > write-stdout.txt || status=$?
           printf '%s\n' "$status" | diff -u reference/write-status.txt -
           diff -u reference/write-stdout.txt write-stdout.txt
+          target/debug/recarve run reference/write-chained > write-chained.txt
+          diff -u reference/write-chained.txt write-chained.txt
 
       - name: Compare jq Mach-O metadata with otool
         shell: bash
