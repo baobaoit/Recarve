@@ -68,7 +68,12 @@ const FGETS_ADDRESS: u64 = SNPRINTF_ADDRESS + 4;
 const FCLOSE_ADDRESS: u64 = FGETS_ADDRESS + 4;
 const PRINTF_ADDRESS: u64 = FCLOSE_ADDRESS + 4;
 const FPRINTF_ADDRESS: u64 = PRINTF_ADDRESS + 4;
-pub(crate) const MATH_BASE: u64 = FPRINTF_ADDRESS + 4;
+const OPEN_ADDRESS: u64 = FPRINTF_ADDRESS + 4;
+const FOPEN_ADDRESS: u64 = OPEN_ADDRESS + 4;
+const FDOPEN_ADDRESS: u64 = FOPEN_ADDRESS + 4;
+const FSTAT_ADDRESS: u64 = FDOPEN_ADDRESS + 4;
+const STAT_ADDRESS: u64 = FSTAT_ADDRESS + 4;
+pub(crate) const MATH_BASE: u64 = STAT_ADDRESS + 4;
 pub(crate) const STDIN_SLOT: u64 = WRITE_ADDRESS - PAGE_SIZE;
 const STDOUT_SLOT: u64 = STDIN_SLOT + 8;
 const STDIN_FILE: u64 = STDOUT_SLOT + 8;
@@ -87,6 +92,7 @@ pub struct RuntimeData {
     pub heap: heap::Heap,
     pub threads: crate::threads::ThreadState,
     pub environment: crate::environment::Environment,
+    pub(crate) files: crate::files::Files,
     stdin_eof: bool,
     stdin_error: bool,
     stdout_error: bool,
@@ -104,6 +110,11 @@ type Bridge = fn(&mut Unicorn<'_, RuntimeData>) -> Result<(), String>;
 
 pub fn symbol_address(name: &[u8]) -> Option<u64> {
     match name {
+        b"_open" => Some(OPEN_ADDRESS),
+        b"_fopen" | b"_fopen$DARWIN_EXTSN" => Some(FOPEN_ADDRESS),
+        b"_fdopen" | b"_fdopen$DARWIN_EXTSN" => Some(FDOPEN_ADDRESS),
+        b"_fstat" => Some(FSTAT_ADDRESS),
+        b"_stat" => Some(STAT_ADDRESS),
         b"_read" => Some(READ_ADDRESS),
         b"_write" => Some(WRITE_ADDRESS),
         b"_getc" => Some(GETC_ADDRESS),
@@ -195,7 +206,12 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
     cpu.mem_map(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
-    let bridges: [(u64, Bridge); 61] = [
+    let bridges: [(u64, Bridge); 66] = [
+        (OPEN_ADDRESS, crate::files::open),
+        (FOPEN_ADDRESS, crate::files::fopen),
+        (FDOPEN_ADDRESS, crate::files::fdopen),
+        (FSTAT_ADDRESS, crate::files::fstat),
+        (STAT_ADDRESS, crate::files::stat),
         (FPRINTF_ADDRESS, crate::format::fprintf),
         (PRINTF_ADDRESS, crate::format::printf),
         (FCLOSE_ADDRESS, fclose),
@@ -289,11 +305,8 @@ where
 
 fn getc(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let stream = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)?;
-    if stream != STDIN_FILE {
-        return Err("_getc only supports stdin".into());
-    }
     let mut byte = [0];
-    let read = read_stdio(cpu, &mut byte)?;
+    let read = read_stdio(cpu, stream, &mut byte)?;
     let result = if read == 0 {
         u32::MAX
     } else {
@@ -315,13 +328,10 @@ fn fread(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     if total == 0 {
         return cpu.reg_write(RegisterARM64::X0, 0).map_err(unicorn_error);
     }
-    if stream != STDIN_FILE {
-        return Err("_fread only supports stdin".into());
-    }
     validate_buffer(cpu, address, total, Prot::WRITE)
         .map_err(|error| format!("_fread: {error}"))?;
     let mut bytes = vec![0; total as usize];
-    let read = read_stdio(cpu, &mut bytes)?;
+    let read = read_stdio(cpu, stream, &mut bytes)?;
     if read != 0 {
         cpu.mem_write(address, &bytes[..read])
             .map_err(unicorn_error)?;
@@ -330,7 +340,22 @@ fn fread(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         .map_err(unicorn_error)
 }
 
-fn read_stdio(cpu: &mut Unicorn<'_, RuntimeData>, bytes: &mut [u8]) -> Result<usize, String> {
+fn read_stdio(
+    cpu: &mut Unicorn<'_, RuntimeData>,
+    stream: u64,
+    bytes: &mut [u8],
+) -> Result<usize, String> {
+    if stream != STDIN_FILE {
+        let Some(file) = cpu.get_data_mut().files.stream_mut(stream) else {
+            errno::set(cpu, errno::EBADF)?;
+            return Ok(0);
+        };
+        let (transferred, error) = file.read_stdio(bytes);
+        if let Some(error) = error {
+            errno::set(cpu, error)?;
+        }
+        return Ok(transferred);
+    }
     if cpu.get_data().stdin_eof {
         return Ok(0);
     }
@@ -361,13 +386,17 @@ fn read_stdio(cpu: &mut Unicorn<'_, RuntimeData>, bytes: &mut [u8]) -> Result<us
 
 fn feof(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let stream = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)?;
-    let eof = match stream {
-        STDIN_FILE => cpu.get_data().stdin_eof,
-        STDOUT_FILE | STDERR_FILE => false,
-        _ => return Err("_feof expects a standard stream".into()),
-    };
+    let eof = stream_eof(cpu.get_data(), stream);
     cpu.reg_write(RegisterARM64::X0, u64::from(eof))
         .map_err(unicorn_error)
+}
+
+fn stream_eof(state: &RuntimeData, stream: u64) -> bool {
+    match stream {
+        STDIN_FILE => state.stdin_eof,
+        STDOUT_FILE | STDERR_FILE => false,
+        _ => state.files.stream(stream).is_some_and(|file| file.eof),
+    }
 }
 
 fn ferror(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
@@ -376,7 +405,11 @@ fn ferror(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         STDIN_FILE => cpu.get_data().stdin_error,
         STDOUT_FILE => cpu.get_data().stdout_error,
         STDERR_FILE => cpu.get_data().stderr_error,
-        _ => return Err("_ferror expects a standard stream".into()),
+        _ => cpu
+            .get_data()
+            .files
+            .stream(stream)
+            .is_some_and(|file| file.error),
     };
     cpu.reg_write(RegisterARM64::X0, u64::from(error))
         .map_err(unicorn_error)
@@ -392,7 +425,12 @@ fn clearerr(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         }
         STDOUT_FILE => state.stdout_error = false,
         STDERR_FILE => state.stderr_error = false,
-        _ => return Err("_clearerr expects a standard stream".into()),
+        _ => {
+            if let Some(file) = state.files.stream_mut(stream) {
+                file.eof = false;
+                file.error = false;
+            }
+        }
     }
     Ok(())
 }
@@ -467,7 +505,10 @@ fn fileno(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         STDIN_FILE => 0,
         STDOUT_FILE => 1,
         STDERR_FILE => 2,
-        _ => return errno::fail_io(cpu, errno::EBADF),
+        _ => match cpu.get_data().files.stream_descriptor(stream) {
+            Some(descriptor) => u64::from(descriptor),
+            None => return errno::fail_io(cpu, errno::EBADF),
+        },
     };
     cpu.reg_write(RegisterARM64::X0, descriptor)
         .map_err(unicorn_error)
@@ -475,10 +516,10 @@ fn fileno(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
 fn read_descriptor(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let descriptor = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)? as u32;
-    if descriptor != 0 {
+    if descriptor != 0 && !cpu.get_data().files.contains(descriptor) {
         return errno::fail_io(cpu, errno::EBADF);
     }
-    transfer_descriptor(cpu, None)
+    transfer_descriptor(cpu, descriptor as usize, None)
 }
 
 fn write_descriptor(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
@@ -488,11 +529,18 @@ fn write_descriptor(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         2 => Output::Stderr,
         _ => return errno::fail_io(cpu, errno::EBADF),
     };
-    transfer_descriptor(cpu, Some(output))
+    transfer_descriptor(cpu, output.descriptor(), Some(output))
 }
 
 fn close_descriptor(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let descriptor = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)? as u32;
+    close_fd(cpu, descriptor)
+}
+
+fn close_fd(cpu: &mut Unicorn<'_, RuntimeData>, descriptor: u32) -> Result<(), String> {
+    if cpu.get_data_mut().files.close(descriptor) {
+        return cpu.reg_write(RegisterARM64::X0, 0).map_err(unicorn_error);
+    }
     let closed = cpu
         .get_data_mut()
         .closed_descriptors
@@ -508,10 +556,10 @@ fn close_descriptor(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
 fn transfer_descriptor(
     cpu: &mut Unicorn<'_, RuntimeData>,
+    descriptor: usize,
     output: Option<Output>,
 ) -> Result<(), String> {
-    let descriptor = output.map_or(0, Output::descriptor);
-    if cpu.get_data().closed_descriptors[descriptor] {
+    if cpu.get_data().closed_descriptors.get(descriptor) == Some(&true) {
         return errno::fail_io(cpu, errno::EBADF);
     }
     let address = cpu.reg_read(RegisterARM64::X1).map_err(unicorn_error)?;
@@ -543,7 +591,12 @@ fn transfer_descriptor(
             Err(error) => return errno::fail_io(cpu, errno::from_io_error(error.kind())),
         }
     } else {
-        let read = match io::stdin().lock().read(&mut bytes) {
+        let result = if descriptor == 0 {
+            io::stdin().lock().read(&mut bytes)
+        } else {
+            cpu.get_data_mut().files.read(descriptor as u32, &mut bytes)
+        };
+        let read = match result {
             Ok(read) => read,
             Err(error) => return errno::fail_io(cpu, errno::from_io_error(error.kind())),
         };
@@ -642,9 +695,6 @@ fn fgets(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let address = cpu.reg_read(X0).map_err(unicorn_error)?;
     let capacity = cpu.reg_read(X1).map_err(unicorn_error)? as i32;
     let stream = cpu.reg_read(X2).map_err(unicorn_error)?;
-    if stream != STDIN_FILE {
-        return Err("_fgets only supports stdin".into());
-    }
     if capacity <= 0 {
         return cpu.reg_write(X0, 0).map_err(unicorn_error);
     }
@@ -656,8 +706,8 @@ fn fgets(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let mut line = Vec::new();
     let mut byte = [0];
     while line.len() + 1 < capacity {
-        if read_stdio(cpu, &mut byte)? == 0 {
-            if line.is_empty() || !cpu.get_data().stdin_eof {
+        if read_stdio(cpu, stream, &mut byte)? == 0 {
+            if line.is_empty() || !stream_eof(cpu.get_data(), stream) {
                 return cpu.reg_write(X0, 0).map_err(unicorn_error);
             }
             break;
@@ -679,15 +729,12 @@ fn fclose(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         STDIN_FILE => 0,
         STDOUT_FILE => 1,
         STDERR_FILE => 2,
-        _ => return errno::fail_io(cpu, errno::EBADF),
+        _ => match cpu.get_data().files.stream_descriptor(stream) {
+            Some(descriptor) => descriptor,
+            None => return errno::fail_io(cpu, errno::EBADF),
+        },
     };
-    let already_closed = cpu.get_data().closed_descriptors[descriptor];
-    cpu.get_data_mut().closed_descriptors[descriptor] = true;
-    if already_closed {
-        errno::fail_io(cpu, errno::EBADF)
-    } else {
-        cpu.reg_write(X0, 0).map_err(unicorn_error)
-    }
+    close_fd(cpu, descriptor)
 }
 
 pub(crate) fn write_formatted(

@@ -25,6 +25,8 @@ CASES = {
     "base64": (["-n", '"Recarve" | @base64 | @base64d'], b""),
     "uri": (["-n", '"a b" | @uri'], b""),
     "json-file": (["-c", ".", "tests/modules/data.json"], b""),
+    "rawfile": (["-n", "--rawfile", "data", "tests/modules/data.json", "$data"], b""),
+    "slurpfile": (["-n", "--slurpfile", "data", "tests/modules/data.json", "$data"], b""),
     "filter-file": (["-n", "-f", "tests/yes-main-program.jq"], b""),
     "compile-error": (["recarve_missing_filter"], b""),
     "exit-status": (["-n", "halt_error(7)"], b""),

@@ -95,7 +95,10 @@ pub fn realpath(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     cpu.reg_write(X0, destination).map_err(unicorn_error)
 }
 
-fn read_path(cpu: &Unicorn<'_, RuntimeData>, address: u64) -> Result<std::path::PathBuf, String> {
+pub(crate) fn read_path(
+    cpu: &Unicorn<'_, RuntimeData>,
+    address: u64,
+) -> Result<std::path::PathBuf, String> {
     let mut bytes = crate::memory::read_string(cpu, address)?;
     bytes.pop();
     #[cfg(unix)]
