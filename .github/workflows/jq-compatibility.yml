@@ -8,6 +8,9 @@ on:
     paths:
       - .github/workflows/jq-compatibility.yml
       - scripts/jq_compat.py
+      - src/**
+      - Cargo.toml
+      - Cargo.lock
 
 permissions:
   contents: read

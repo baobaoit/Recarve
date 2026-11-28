@@ -77,9 +77,9 @@ def collect(args):
     env = os.environ.copy()
     if os.name == "nt":
         bash = str(Path(env.get("ProgramFiles", "C:/Program Files"), "Git", "bin", "bash.exe"))
+    env.pop("JQ", None)
     env.update({
         "LC_ALL": "C",
-        "JQ": "./jq",
         "JQ_MACHO": str(binary),
         "RECARVE_JQ": str(args.recarve.resolve()) if args.recarve else "",
     })

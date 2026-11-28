@@ -125,7 +125,9 @@ pub fn c_string_length(
         let region = regions
             .iter()
             .find(|region| {
-                region.begin <= cursor && cursor <= region.end && region.perms & Prot::READ.0 != 0
+                region.begin <= cursor
+                    && cursor <= region.end
+                    && region.perms & Prot::READ.0 as u32 != 0
             })
             .ok_or("strlen reached unreadable guest memory")?;
         let count = (region.end - cursor).min(CHUNK as u64 - 1) + 1;
@@ -161,7 +163,9 @@ pub fn validate_buffer(
         let region = regions
             .iter()
             .find(|region| {
-                region.begin <= cursor && cursor <= region.end && region.perms & permission.0 != 0
+                region.begin <= cursor
+                    && cursor <= region.end
+                    && region.perms & permission.0 as u32 != 0
             })
             .ok_or("buffer references guest memory without the required permission")?;
         if region.end >= end {
