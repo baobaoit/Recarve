@@ -42,7 +42,8 @@ const IMMEDIATE_EXIT_ADDRESS: u64 = EXIT_ADDRESS + 4;
 const ATOI_ADDRESS: u64 = IMMEDIATE_EXIT_ADDRESS + 4;
 const STRTOL_ADDRESS: u64 = ATOI_ADDRESS + 4;
 const CLEARERR_ADDRESS: u64 = STRTOL_ADDRESS + 4;
-pub(crate) const MATH_BASE: u64 = CLEARERR_ADDRESS + 4;
+const CLOSE_ADDRESS: u64 = CLEARERR_ADDRESS + 4;
+pub(crate) const MATH_BASE: u64 = CLOSE_ADDRESS + 4;
 pub(crate) const STDIN_SLOT: u64 = WRITE_ADDRESS - PAGE_SIZE;
 const STDOUT_SLOT: u64 = STDIN_SLOT + 8;
 const STDIN_FILE: u64 = STDOUT_SLOT + 8;
@@ -63,6 +64,7 @@ pub struct RuntimeData {
     stdin_error: bool,
     stdout_error: bool,
     stderr_error: bool,
+    closed_descriptors: [bool; 3],
 }
 
 #[derive(Clone, Copy)]
@@ -83,6 +85,7 @@ pub fn symbol_address(name: &[u8]) -> Option<u64> {
         b"_feof" => Some(FEOF_ADDRESS),
         b"_ferror" => Some(FERROR_ADDRESS),
         b"_clearerr" => Some(CLEARERR_ADDRESS),
+        b"_close" => Some(CLOSE_ADDRESS),
         b"_fputc" => Some(FPUTC_ADDRESS),
         b"_fputs" => Some(FPUTS_ADDRESS),
         b"_fflush" => Some(FFLUSH_ADDRESS),
@@ -137,7 +140,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
     cpu.mem_map(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
-    let bridges: [(u64, Bridge); 35] = [
+    let bridges: [(u64, Bridge); 36] = [
         (WRITE_ADDRESS, write_descriptor),
         (READ_ADDRESS, read_descriptor),
         (GETC_ADDRESS, getc),
@@ -146,6 +149,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         (FEOF_ADDRESS, feof),
         (FERROR_ADDRESS, ferror),
         (CLEARERR_ADDRESS, clearerr),
+        (CLOSE_ADDRESS, close_descriptor),
         (FPUTC_ADDRESS, fputc),
         (FPUTS_ADDRESS, fputs),
         (FFLUSH_ADDRESS, fflush),
@@ -247,6 +251,11 @@ fn fread(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
 fn read_stdio(cpu: &mut Unicorn<'_, RuntimeData>, bytes: &mut [u8]) -> Result<usize, String> {
     if cpu.get_data().stdin_eof {
+        return Ok(0);
+    }
+    if cpu.get_data().closed_descriptors[0] {
+        cpu.get_data_mut().stdin_error = true;
+        errno::set(cpu, errno::EBADF)?;
         return Ok(0);
     }
     let mut stdin = io::stdin().lock();
@@ -401,10 +410,29 @@ fn write_descriptor(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     transfer_descriptor(cpu, Some(output))
 }
 
+fn close_descriptor(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let descriptor = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)? as u32;
+    let closed = cpu
+        .get_data_mut()
+        .closed_descriptors
+        .get_mut(descriptor as usize);
+    match closed {
+        Some(closed) if !*closed => {
+            *closed = true;
+            cpu.reg_write(RegisterARM64::X0, 0).map_err(unicorn_error)
+        }
+        _ => errno::fail_io(cpu, errno::EBADF),
+    }
+}
+
 fn transfer_descriptor(
     cpu: &mut Unicorn<'_, RuntimeData>,
     output: Option<Output>,
 ) -> Result<(), String> {
+    let descriptor = output.map_or(0, Output::descriptor);
+    if cpu.get_data().closed_descriptors[descriptor] {
+        return errno::fail_io(cpu, errno::EBADF);
+    }
     let address = cpu.reg_read(RegisterARM64::X1).map_err(unicorn_error)?;
     let count = cpu.reg_read(RegisterARM64::X2).map_err(unicorn_error)?;
     if count > MAX_IO as u64 {
@@ -449,6 +477,13 @@ fn transfer_descriptor(
 }
 
 impl Output {
+    fn descriptor(self) -> usize {
+        match self {
+            Self::Stdout => 1,
+            Self::Stderr => 2,
+        }
+    }
+
     fn from_handle(handle: u64) -> Result<Self, String> {
         match handle {
             STDOUT_FILE => Ok(Self::Stdout),
@@ -469,21 +504,27 @@ impl Output {
         cpu: &mut Unicorn<'_, RuntimeData>,
         bytes: &[u8],
     ) -> Result<(usize, bool), String> {
-        let (written, error) = self.with_writer(|writer| {
-            let mut written = 0;
-            while written < bytes.len() {
-                match writer.write(&bytes[written..]) {
-                    Ok(0) => return (written, Some(errno::EIO)),
-                    Ok(length) => written += length,
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(error) => return (written, Some(errno::from_io_error(error.kind()))),
+        let (written, error) = if !bytes.is_empty()
+            && cpu.get_data().closed_descriptors[self.descriptor()]
+        {
+            (0, Some(errno::EBADF))
+        } else {
+            self.with_writer(|writer| {
+                let mut written = 0;
+                while written < bytes.len() {
+                    match writer.write(&bytes[written..]) {
+                        Ok(0) => return (written, Some(errno::EIO)),
+                        Ok(length) => written += length,
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(error) => return (written, Some(errno::from_io_error(error.kind()))),
+                    }
                 }
-            }
-            match writer.flush() {
-                Ok(()) => (written, None),
-                Err(error) => (0, Some(errno::from_io_error(error.kind()))),
-            }
-        });
+                match writer.flush() {
+                    Ok(()) => (written, None),
+                    Err(error) => (0, Some(errno::from_io_error(error.kind()))),
+                }
+            })
+        };
         if let Some(error) = error {
             match self {
                 Self::Stdout => cpu.get_data_mut().stdout_error = true,
