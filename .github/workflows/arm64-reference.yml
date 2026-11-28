@@ -556,6 +556,7 @@ jobs:
           #include <unistd.h>
 
           extern double darwin_exp10(double) __asm("___exp10");
+          extern double darwin_lgamma_r(double, int *) __asm("_lgamma_r");
           static double (*volatile guest_exp10)(double) = darwin_exp10;
           static double (*volatile guest_atan2)(double, double) = atan2;
           static double (*volatile guest_hypot)(double, double) = hypot;
@@ -567,7 +568,7 @@ jobs:
           static double (*volatile guest_scalbln)(double, long) = scalbln;
           static double (*volatile guest_frexp)(double, int *) = frexp;
           static double (*volatile guest_modf)(double, double *) = modf;
-          static double (*volatile guest_lgamma_r)(double, int *) = lgamma_r;
+          static double (*volatile guest_lgamma_r)(double, int *) = darwin_lgamma_r;
           static ssize_t (*volatile guest_write)(int, const void *, size_t) = write;
 
           static int near(double result, double expected) {
