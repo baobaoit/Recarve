@@ -2,6 +2,7 @@ use std::{env, ffi::OsStr, fs, process::ExitCode};
 
 mod executable;
 mod inspect;
+mod libsystem;
 
 use object::{Architecture, BinaryFormat, Object, ObjectKind, ObjectSection};
 use unicorn_engine::{

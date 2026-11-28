@@ -17,9 +17,11 @@ cargo run -- run ./exit42
 ```
 
 Recarve maps the executable's segments at their preferred addresses and uses
-the value returned by `LC_MAIN` as the process exit status. This milestone
-supports the workflow's executable fixture with an empty argument list and
-no runtime symbol bindings, rebases, chained fixups, or Darwin system calls.
+the value returned by `LC_MAIN` as the process exit status. It supports an
+empty argument list and an eager pointer bind to `libSystem`'s `_write` for
+stdout. The workflow compares stdout, the write return value, and exit status
+with a native ARM64 fixture. Rebases, chained fixups, weak and lazy binds,
+Darwin syscalls, and guest `errno` remain outside this milestone.
 
 ## ARM64 execution probe
 

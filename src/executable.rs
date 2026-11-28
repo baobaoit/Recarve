@@ -1,5 +1,5 @@
 use object::{
-    Endianness, Object, ObjectKind, macho,
+    Endianness, NameOrOrdinal, Object, ObjectKind, macho,
     read::macho::{LoadCommandVariant, Segment},
 };
 use unicorn_engine::{
@@ -10,6 +10,7 @@ use unicorn_engine::{
 use crate::{
     PAGE_SIZE,
     inspect::{MachOError, arm64_image},
+    libsystem::{self, LIBSYSTEM_PATH, WRITE_ADDRESS},
     unicorn_error,
 };
 
@@ -32,9 +33,11 @@ pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
     let mut segments = Vec::new();
     let mut text = None;
     let mut entry = None;
+    let mut dyld_info = None;
+    let mut dylib_count = 0;
     while let Some(command) = commands.next()? {
         match command.variant()? {
-            LoadCommandVariant::Segment64(segment, _) if segment.name() != b"__PAGEZERO" => {
+            LoadCommandVariant::Segment64(segment, _) => {
                 if segment.name() == b"__TEXT" && text.replace(segment).is_some() {
                     return Err("multiple __TEXT segments".into());
                 }
@@ -53,18 +56,24 @@ pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
             {
                 return Err("chained fixups are not supported by run".into());
             }
-            LoadCommandVariant::DyldInfo(info)
+            LoadCommandVariant::DyldInfo(info) => {
+                if dyld_info.replace(info).is_some() {
+                    return Err("multiple dyld info commands".into());
+                }
                 if info.rebase_size.get(endian) != 0
-                    || info.bind_size.get(endian) != 0
                     || info.weak_bind_size.get(endian) != 0
-                    || info.lazy_bind_size.get(endian) != 0 =>
-            {
-                return Err("dyld rebases and symbol bindings are not supported by run".into());
+                    || info.lazy_bind_size.get(endian) != 0
+                {
+                    return Err(
+                        "dyld rebases and weak or lazy binds are not supported by run".into(),
+                    );
+                }
             }
-            LoadCommandVariant::Dylib(library)
-                if command.string(endian, library.dylib.name)? != b"/usr/lib/libSystem.B.dylib" =>
-            {
-                return Err("additional dynamic libraries are not supported by run".into());
+            LoadCommandVariant::Dylib(library) => {
+                if command.string(endian, library.dylib.name)? != LIBSYSTEM_PATH {
+                    return Err("additional dynamic libraries are not supported by run".into());
+                }
+                dylib_count += 1;
             }
             LoadCommandVariant::Routines64(_) | LoadCommandVariant::EncryptionInfo64(_) => {
                 return Err("routines or encryption load commands are not supported by run".into());
@@ -72,8 +81,22 @@ pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
             _ => {}
         }
     }
-    if image.imports()?.next().is_some() {
-        return Err("imported symbols are not supported by run".into());
+    for import in image.imports()? {
+        let import = import?;
+        let NameOrOrdinal::Name(name) = import.name() else {
+            return Err("ordinal-only imports are not supported by run".into());
+        };
+        if name != b"_write" || import.library() != LIBSYSTEM_PATH {
+            return Err(format!(
+                "unsupported import {} from {}",
+                String::from_utf8_lossy(name),
+                String::from_utf8_lossy(import.library()),
+            )
+            .into());
+        }
+        if dyld_info.is_none_or(|info| info.bind_size.get(endian) == 0) {
+            return Err("imported _write has no eager bind stream".into());
+        }
     }
 
     let text = text.ok_or("missing __TEXT segment")?;
@@ -91,9 +114,13 @@ pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
         .checked_add(relative_entry)
         .ok_or("LC_MAIN virtual address overflows")?;
 
-    let mut cpu = Unicorn::new(Arch::ARM64, Mode::LITTLE_ENDIAN).map_err(unicorn_error)?;
+    let mut cpu = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, None::<String>)
+        .map_err(unicorn_error)?;
     let mut mapped_bytes = 0_u64;
-    for segment in segments {
+    for &segment in &segments {
+        if segment.name() == b"__PAGEZERO" {
+            continue;
+        }
         let size = segment.vmsize.get(endian);
         let page_span = size
             .checked_next_multiple_of(PAGE_SIZE)
@@ -103,6 +130,41 @@ pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
             .filter(|total| *total <= MAX_IMAGE_SIZE)
             .ok_or("Mach-O exceeds the mapped image size limit")?;
         map_segment(&mut cpu, segment, endian, image.data(), page_span)?;
+    }
+    if let Some(info) = dyld_info {
+        let mut binds = info.binds(endian, image.data(), 8)?;
+        if let Some(first_bind) = binds.next()? {
+            libsystem::install(&mut cpu)?;
+            let mut next = Some(first_bind);
+            while let Some(bind) = next {
+                if bind.symbol != b"_write"
+                    || bind.kind != macho::BIND_TYPE_POINTER
+                    || bind.addend != 0
+                    || !bind.dylib.index().is_some_and(|index| index <= dylib_count)
+                {
+                    return Err(format!(
+                        "unsupported eager bind for {}",
+                        String::from_utf8_lossy(bind.symbol)
+                    )
+                    .into());
+                }
+                let segment = segments
+                    .get(usize::from(bind.segment_index))
+                    .filter(|segment| segment.name() != b"__PAGEZERO")
+                    .ok_or("bind refers to an invalid Mach-O segment")?;
+                let last = bind
+                    .segment_offset
+                    .checked_add(8)
+                    .ok_or("bind offset overflows")?;
+                if last > segment.vmsize.get(endian) {
+                    return Err("bind slot is outside its Mach-O segment".into());
+                }
+                let address = segment.vmaddr.get(endian) + bind.segment_offset;
+                cpu.mem_write(address, &WRITE_ADDRESS.to_le_bytes())
+                    .map_err(unicorn_error)?;
+                next = binds.next()?;
+            }
+        }
     }
 
     cpu.mem_map(STACK_ADDRESS, STACK_SIZE, Prot::READ | Prot::WRITE)
@@ -122,8 +184,11 @@ pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
     ] {
         cpu.reg_write(register, value).map_err(unicorn_error)?;
     }
-    cpu.emu_start(pc, RETURN_ADDRESS, 0, INSTRUCTION_LIMIT)
-        .map_err(unicorn_error)?;
+    let outcome = cpu.emu_start(pc, RETURN_ADDRESS, 0, INSTRUCTION_LIMIT);
+    if let Some(error) = cpu.get_data_mut().take() {
+        return Err(error.into());
+    }
+    outcome.map_err(unicorn_error)?;
     if cpu.reg_read(RegisterARM64::PC).map_err(unicorn_error)? != RETURN_ADDRESS {
         return Err("LC_MAIN did not return within the instruction limit".into());
     }
@@ -131,7 +196,7 @@ pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
 }
 
 fn map_segment(
-    cpu: &mut Unicorn<'_, ()>,
+    cpu: &mut Unicorn<'_, Option<String>>,
     segment: &macho::SegmentCommand64<Endianness>,
     endian: Endianness,
     bytes: &[u8],

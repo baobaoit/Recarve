@@ -103,6 +103,38 @@ jobs:
           printf '%s\n' "$status" > reference/exit42-status.txt
           test "$status" -eq 42
 
+      - name: Capture native ARM64 _write output
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/write-stdout.s" <<'ASM'
+          .text
+          .globl _main
+          .p2align 2
+          _main:
+              stp x29, x30, [sp, #-16]!
+              mov x0, #1
+              adrp x1, message@PAGE
+              add x1, x1, message@PAGEOFF
+              mov x2, #14
+              adrp x9, _write@GOTPAGE
+              ldr x9, [x9, _write@GOTPAGEOFF]
+              blr x9
+              cmp x0, #14
+              cset w0, ne
+              ldp x29, x30, [sp], #16
+              ret
+          .section __TEXT,__const
+          message:
+              .ascii "Hello, ARM64!\n"
+          ASM
+          clang -arch arm64 -Wl,-no_fixup_chains "$RUNNER_TEMP/write-stdout.s" -o reference/write-stdout
+          status=0
+          reference/write-stdout > reference/write-stdout.txt || status=$?
+          printf '%s\n' "$status" > reference/write-status.txt
+          test "$status" -eq 0
+          printf 'Hello, ARM64!\n' | diff -u - reference/write-stdout.txt
+
       - name: Upload reference results
         if: always()
         uses: actions/upload-artifact@v4
@@ -137,6 +169,15 @@ jobs:
           status=0
           target/debug/recarve run reference/exit42 || status=$?
           printf '%s\n' "$status" | diff -u reference/exit42-status.txt -
+
+      - name: Compare linked _write output
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          target/debug/recarve run reference/write-stdout > write-stdout.txt || status=$?
+          printf '%s\n' "$status" | diff -u reference/write-status.txt -
+          diff -u reference/write-stdout.txt write-stdout.txt
 
       - name: Compare jq Mach-O metadata with otool
         shell: bash
