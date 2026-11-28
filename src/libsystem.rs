@@ -73,7 +73,9 @@ const FOPEN_ADDRESS: u64 = OPEN_ADDRESS + 4;
 const FDOPEN_ADDRESS: u64 = FOPEN_ADDRESS + 4;
 const FSTAT_ADDRESS: u64 = FDOPEN_ADDRESS + 4;
 const STAT_ADDRESS: u64 = FSTAT_ADDRESS + 4;
-pub(crate) const MATH_BASE: u64 = STAT_ADDRESS + 4;
+const RAND_ADDRESS: u64 = STAT_ADDRESS + 4;
+const SRAND_ADDRESS: u64 = RAND_ADDRESS + 4;
+pub(crate) const MATH_BASE: u64 = SRAND_ADDRESS + 4;
 pub(crate) const STDIN_SLOT: u64 = WRITE_ADDRESS - PAGE_SIZE;
 const STDOUT_SLOT: u64 = STDIN_SLOT + 8;
 const STDIN_FILE: u64 = STDOUT_SLOT + 8;
@@ -86,6 +88,7 @@ const MAX_IO: usize = 1024 * 1024;
 
 #[derive(Default)]
 pub struct RuntimeData {
+    random_seed: Option<u32>,
     pub bridge_error: Option<String>,
     pub termination: Option<process::Termination>,
     pub exit_callbacks: Vec<u64>,
@@ -115,6 +118,8 @@ pub fn symbol_address(name: &[u8]) -> Option<u64> {
         b"_fdopen" | b"_fdopen$DARWIN_EXTSN" => Some(FDOPEN_ADDRESS),
         b"_fstat" => Some(FSTAT_ADDRESS),
         b"_stat" => Some(STAT_ADDRESS),
+        b"_rand" => Some(RAND_ADDRESS),
+        b"_srand" => Some(SRAND_ADDRESS),
         b"_read" => Some(READ_ADDRESS),
         b"_write" => Some(WRITE_ADDRESS),
         b"_getc" => Some(GETC_ADDRESS),
@@ -206,12 +211,14 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
     cpu.mem_map(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
-    let bridges: [(u64, Bridge); 66] = [
+    let bridges: [(u64, Bridge); 68] = [
         (OPEN_ADDRESS, crate::files::open),
         (FOPEN_ADDRESS, crate::files::fopen),
         (FDOPEN_ADDRESS, crate::files::fdopen),
         (FSTAT_ADDRESS, crate::files::fstat),
         (STAT_ADDRESS, crate::files::stat),
+        (RAND_ADDRESS, rand),
+        (SRAND_ADDRESS, srand),
         (FPRINTF_ADDRESS, crate::format::fprintf),
         (PRINTF_ADDRESS, crate::format::printf),
         (FCLOSE_ADDRESS, fclose),
@@ -754,4 +761,23 @@ pub(crate) fn write_formatted(
     };
     cpu.reg_write(RegisterARM64::X0, result)
         .map_err(unicorn_error)
+}
+
+fn rand(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    // Darwin libc uses Park–Miller with a default seed of one.
+    let seed = match cpu.get_data().random_seed {
+        None => 1,
+        Some(0) => 123_459_876,
+        Some(seed) => u64::from(seed),
+    };
+    let next = (seed * 16_807) % 0x7fff_ffff;
+    cpu.get_data_mut().random_seed = Some(next as u32);
+    cpu.reg_write(RegisterARM64::X0, next)
+        .map_err(unicorn_error)
+}
+
+fn srand(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let seed = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)? as u32;
+    cpu.get_data_mut().random_seed = Some(seed);
+    Ok(())
 }
