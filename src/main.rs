@@ -1,5 +1,6 @@
-use std::{env, fs, process::ExitCode};
+use std::{env, ffi::OsStr, fs, process::ExitCode};
 
+mod executable;
 mod inspect;
 
 use object::{Architecture, BinaryFormat, Object, ObjectKind, ObjectSection};
@@ -15,10 +16,7 @@ const INSTRUCTION_LIMIT: usize = 1024;
 
 fn main() -> ExitCode {
     match run() {
-        Ok(output) => {
-            println!("{output}");
-            ExitCode::SUCCESS
-        }
+        Ok(status) => status,
         Err(error) => {
             eprintln!("recarve: {error}");
             ExitCode::FAILURE
@@ -26,11 +24,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<String, String> {
+fn run() -> Result<ExitCode, String> {
     let mut args = env::args_os().skip(1);
     let Some(path) = args.next() else {
         return Err(concat!(
             "usage: recarve inspect <mach-o-file>\n",
+            "       recarve run <arm64-mach-o-executable>\n",
             "       recarve <arm64-mach-o-object> <u64-argument>"
         )
         .into());
@@ -40,8 +39,21 @@ fn run() -> Result<String, String> {
         if args.next().is_some() {
             return Err("inspect expects one Mach-O file".into());
         }
-        let bytes = fs::read(&path).map_err(|error| format!("cannot read {path:?}: {error}"))?;
-        return inspect::describe(&bytes).map_err(|error| format!("{path:?}: {error}"));
+        let output =
+            inspect::describe(&read_file(&path)?).map_err(|error| format!("{path:?}: {error}"))?;
+        println!("{output}");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if path == "run" {
+        let path = args
+            .next()
+            .ok_or("usage: recarve run <arm64-mach-o-executable>")?;
+        if args.next().is_some() {
+            return Err("run expects one Mach-O executable".into());
+        }
+        let status =
+            executable::run(&read_file(&path)?).map_err(|error| format!("{path:?}: {error}"))?;
+        return Ok(ExitCode::from(status));
     }
     let input = args
         .next()
@@ -51,8 +63,12 @@ fn run() -> Result<String, String> {
         return Err("expected exactly two arguments".into());
     }
 
-    let bytes = fs::read(&path).map_err(|error| format!("cannot read {path:?}: {error}"))?;
-    run_function(&bytes, input).map(|value| value.to_string())
+    println!("{}", run_function(&read_file(&path)?, input)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn read_file(path: &OsStr) -> Result<Vec<u8>, String> {
+    fs::read(path).map_err(|error| format!("cannot read {path:?}: {error}"))
 }
 
 fn run_function(bytes: &[u8], input: u64) -> Result<u64, String> {

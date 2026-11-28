@@ -10,6 +10,17 @@ cargo run -- inspect ./jq-macos-arm64
 The report includes segment addresses and permissions, `LC_MAIN`, the dynamic
 loader, linked libraries, and dynamic fixup metadata when present.
 
+Run a minimal ARM64 Mach-O executable with a self-contained `LC_MAIN` entry:
+
+```sh
+cargo run -- run ./exit42
+```
+
+Recarve maps the executable's segments at their preferred addresses and uses
+the value returned by `LC_MAIN` as the process exit status. This milestone
+supports the workflow's executable fixture with an empty argument list and
+no runtime symbol bindings, rebases, chained fixups, or Darwin system calls.
+
 ## ARM64 execution probe
 
 The `macOS ARM64 reference` workflow builds and calls a small ARM64 function

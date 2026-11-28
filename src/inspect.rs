@@ -6,7 +6,9 @@ use object::{
     },
 };
 
-pub fn describe(bytes: &[u8]) -> Result<String, Box<dyn std::error::Error>> {
+pub(crate) type MachOError = Box<dyn std::error::Error>;
+
+pub(crate) fn arm64_image(bytes: &[u8]) -> Result<(MachOFile64<'_>, &'static str), MachOError> {
     let (slice, container) = match FileKind::parse(bytes)? {
         FileKind::MachO64 => (bytes, "thin"),
         FileKind::MachOFat32 => (
@@ -21,11 +23,18 @@ pub fn describe(bytes: &[u8]) -> Result<String, Box<dyn std::error::Error>> {
     };
 
     let image = MachOFile64::<object::Endianness>::parse(slice)?;
-    let endian = image.endian();
-    let header = image.macho_header();
-    if header.cputype.get(endian) != macho::CPU_TYPE_ARM64 || !image.is_little_endian() {
+    if image.macho_header().cputype.get(image.endian()) != macho::CPU_TYPE_ARM64
+        || !image.is_little_endian()
+    {
         return Err("expected a little-endian ARM64 Mach-O slice".into());
     }
+    Ok((image, container))
+}
+
+pub fn describe(bytes: &[u8]) -> Result<String, MachOError> {
+    let (image, container) = arm64_image(bytes)?;
+    let endian = image.endian();
+    let header = image.macho_header();
     let architecture = if header.cpusubtype.get(endian).id() == macho::CPU_SUBTYPE_ARM64E {
         "arm64e"
     } else {
@@ -105,10 +114,7 @@ pub fn describe(bytes: &[u8]) -> Result<String, Box<dyn std::error::Error>> {
     Ok(lines.join("\n"))
 }
 
-fn arm64_slice<'a>(
-    arches: &[impl FatArch],
-    bytes: &'a [u8],
-) -> Result<&'a [u8], Box<dyn std::error::Error>> {
+fn arm64_slice<'a>(arches: &[impl FatArch], bytes: &'a [u8]) -> Result<&'a [u8], MachOError> {
     let arch = arches
         .iter()
         .filter(|arch| arch.cputype() == macho::CPU_TYPE_ARM64)

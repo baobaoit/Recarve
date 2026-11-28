@@ -74,6 +74,35 @@ jobs:
           "$RUNNER_TEMP/add42" > reference/add42-stdout.txt
           printf '50\n' | diff - reference/add42-stdout.txt
 
+      - name: Capture a Mach-O executable exit status
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/exit42.s" <<'ASM'
+          .text
+          .globl _main
+          .p2align 2
+          _main:
+              adrp x9, _zero@PAGE
+              ldr w10, [x9, _zero@PAGEOFF]
+              cbnz w10, bad_data
+              sub sp, sp, #16
+              mov w11, #42
+              str w11, [sp]
+              ldr w0, [sp]
+              add sp, sp, #16
+              ret
+          bad_data:
+              mov w0, #1
+              ret
+          .zerofill __DATA,__bss,_zero,4,2
+          ASM
+          clang -arch arm64 -Wl,-no_fixup_chains "$RUNNER_TEMP/exit42.s" -o reference/exit42
+          status=0
+          reference/exit42 || status=$?
+          printf '%s\n' "$status" > reference/exit42-status.txt
+          test "$status" -eq 42
+
       - name: Upload reference results
         if: always()
         uses: actions/upload-artifact@v4
@@ -100,6 +129,14 @@ jobs:
           test "$(uname -m)" = x86_64
           cargo run --locked --quiet -- reference/add42.o 8 > x86-stdout.txt
           diff -u reference/add42-stdout.txt x86-stdout.txt
+
+      - name: Compare Mach-O executable exit status
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          target/debug/recarve run reference/exit42 || status=$?
+          printf '%s\n' "$status" | diff -u reference/exit42-status.txt -
 
       - name: Compare jq Mach-O metadata with otool
         shell: bash
