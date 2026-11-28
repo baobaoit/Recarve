@@ -6,6 +6,7 @@ mod heap;
 mod inspect;
 mod libsystem;
 mod locale;
+mod math;
 mod memory;
 mod process;
 

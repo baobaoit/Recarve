@@ -37,6 +37,9 @@ on stderr. Guest aborts produce exit status 134.
 The guest has one writable Darwin `errno` cell. Supported descriptor I/O,
 stdio host errors, allocation failures, and invalid locale categories set
 Darwin error numbers. Successful operations leave the cell unchanged.
+Math bridges use Rust `libm` and the Darwin ARM64 floating-point ABI. The
+math bridges do not emulate Darwin floating-point exception flags or update
+guest `errno` for domain and range errors.
 The workflow compares their results with native ARM64 fixtures for legacy
 eager binds and `DYLD_CHAINED_PTR_64_OFFSET` binds and rebases. Legacy rebases,
 weak and lazy binds, other chained pointer formats, Darwin syscalls, and

@@ -545,6 +545,70 @@ jobs:
           printf 'errno ok\n' | cmp - reference/errno-output.txt
           reference/errno directory < .
 
+      - name: Capture native ARM64 math behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/math.c" <<'C'
+          #include <limits.h>
+          #include <math.h>
+          #include <stdint.h>
+          #include <unistd.h>
+
+          extern double darwin_exp10(double) __asm("___exp10");
+          static double (*volatile guest_exp10)(double) = darwin_exp10;
+          static double (*volatile guest_atan2)(double, double) = atan2;
+          static double (*volatile guest_hypot)(double, double) = hypot;
+          static double (*volatile guest_pow)(double, double) = pow;
+          static double (*volatile guest_logb)(double) = logb;
+          static double (*volatile guest_nexttoward)(double, long double) = nexttoward;
+          static double (*volatile guest_ldexp)(double, int) = ldexp;
+          static double (*volatile guest_jn)(int, double) = jn;
+          static double (*volatile guest_scalbln)(double, long) = scalbln;
+          static double (*volatile guest_frexp)(double, int *) = frexp;
+          static double (*volatile guest_modf)(double, double *) = modf;
+          static double (*volatile guest_lgamma_r)(double, int *) = lgamma_r;
+          static ssize_t (*volatile guest_write)(int, const void *, size_t) = write;
+
+          static int near(double result, double expected) {
+              double difference = result - expected;
+              return difference > -1e-13 && difference < 1e-13;
+          }
+
+          int main(void) {
+              _Static_assert(sizeof(long double) == sizeof(double), "Darwin ARM64 long double");
+              if (guest_exp10(3.0) != 1000.0 ||
+                  !near(guest_atan2(1.0, -1.0), 2.356194490192345) ||
+                  guest_hypot(3.0, 4.0) != 5.0 || guest_pow(3.0, 4.0) != 81.0)
+                  return 2;
+              if (guest_ldexp(0.75, 3) != 6.0 ||
+                  !near(guest_jn(1, 1.0), 0.4400505857449335) ||
+                  guest_nexttoward(1.0, 2.0L) != 0x1.0000000000001p0 ||
+                  guest_logb(0x1p-1074) != -1074.0)
+                  return 3;
+
+              int exponent = 0;
+              int sign = 0;
+              double integer = 0;
+              if (guest_frexp(6.0, &exponent) != 0.75 || exponent != 3 ||
+                  guest_modf(-2.75, &integer) != -0.75 || integer != -2.0 ||
+                  !near(guest_lgamma_r(-0.5, &sign), 1.2655121234846454) || sign != -1)
+                  return 4;
+
+              union { double number; uint64_t bits; } result;
+              result.number = guest_scalbln(-1.0, LONG_MIN);
+              if (result.bits != UINT64_C(0x8000000000000000) ||
+                  guest_scalbln(1.0, LONG_MAX) != INFINITY ||
+                  guest_logb(0.0) != -INFINITY ||
+                  !__builtin_isnan(guest_pow(-1.0, 0.5)))
+                  return 5;
+              return guest_write(1, "math ok\n", 8) == 8 ? 0 : 6;
+          }
+          C
+          clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains "$RUNNER_TEMP/math.c" -o reference/math
+          reference/math > reference/math-output.txt
+          printf 'math ok\n' | cmp - reference/math-output.txt
+
       - name: Upload reference results
         if: always()
         uses: actions/upload-artifact@v4
@@ -702,3 +766,10 @@ jobs:
           target/debug/recarve run reference/errno < reference/errno-input.txt > errno-output.txt
           cmp reference/errno-output.txt errno-output.txt
           target/debug/recarve run reference/errno directory < .
+
+      - name: Compare ARM64 math ABI and special values
+        shell: bash
+        run: |
+          set -euo pipefail
+          target/debug/recarve run reference/math > math-output.txt
+          cmp reference/math-output.txt math-output.txt

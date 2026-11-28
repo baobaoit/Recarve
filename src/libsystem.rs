@@ -3,7 +3,7 @@ use std::io::{self, Read, Write};
 use unicorn_engine::{RegisterARM64, Unicorn, unicorn_const::Prot};
 
 use crate::{
-    PAGE_SIZE, errno, heap, locale, memory, memory::validate_buffer, process, unicorn_error,
+    PAGE_SIZE, errno, heap, locale, math, memory, memory::validate_buffer, process, unicorn_error,
 };
 
 pub const LIBSYSTEM_PATH: &[u8] = b"/usr/lib/libSystem.B.dylib";
@@ -32,6 +32,7 @@ const STACK_PROBE_ADDRESS: u64 = ASSERT_ADDRESS + 4;
 const STACK_FAIL_ADDRESS: u64 = STACK_PROBE_ADDRESS + 4;
 const ABORT_ADDRESS: u64 = STACK_FAIL_ADDRESS + 4;
 const ERRNO_ADDRESS: u64 = ABORT_ADDRESS + 4;
+pub(crate) const MATH_BASE: u64 = ERRNO_ADDRESS + 4;
 pub(crate) const STDIN_SLOT: u64 = WRITE_ADDRESS - PAGE_SIZE;
 const STDOUT_SLOT: u64 = STDIN_SLOT + 8;
 const STDIN_FILE: u64 = STDOUT_SLOT + 8;
@@ -88,7 +89,7 @@ pub fn symbol_address(name: &[u8]) -> Option<u64> {
         b"___error" => Some(ERRNO_ADDRESS),
         b"___stdinp" => Some(STDIN_SLOT),
         b"___stdoutp" => Some(STDOUT_SLOT),
-        _ => None,
+        _ => math::symbol_address(name),
     }
 }
 
@@ -136,17 +137,30 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         (ERRNO_ADDRESS, errno::address),
     ];
     for (address, bridge) in bridges {
-        cpu.mem_write(address, &ARM64_RET).map_err(unicorn_error)?;
-        cpu.add_code_hook(address, address, move |cpu, _, _| {
-            if let Err(error) = bridge(cpu) {
-                cpu.get_data_mut().bridge_error = Some(error);
-                let _ = cpu.emu_stop();
-            }
-        })
-        .map_err(unicorn_error)?;
+        install_bridge(cpu, address, bridge)?;
     }
+    math::install(cpu)?;
     cpu.mem_protect(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::EXEC)
         .map_err(unicorn_error)?;
+    Ok(())
+}
+
+pub(crate) fn install_bridge<F>(
+    cpu: &mut Unicorn<'_, RuntimeData>,
+    address: u64,
+    bridge: F,
+) -> Result<(), String>
+where
+    F: Fn(&mut Unicorn<'_, RuntimeData>) -> Result<(), String> + 'static,
+{
+    cpu.mem_write(address, &ARM64_RET).map_err(unicorn_error)?;
+    cpu.add_code_hook(address, address, move |cpu, _, _| {
+        if let Err(error) = bridge(cpu) {
+            cpu.get_data_mut().bridge_error = Some(error);
+            let _ = cpu.emu_stop();
+        }
+    })
+    .map_err(unicorn_error)?;
     Ok(())
 }
 
