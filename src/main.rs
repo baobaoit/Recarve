@@ -4,6 +4,7 @@ mod executable;
 mod heap;
 mod inspect;
 mod libsystem;
+mod memory;
 
 use object::{Architecture, BinaryFormat, Object, ObjectKind, ObjectSection};
 use unicorn_engine::{

@@ -1,0 +1,165 @@
+use unicorn_engine::{
+    RegisterARM64::{X0, X1, X2, X3},
+    Unicorn,
+    unicorn_const::Prot,
+};
+
+use crate::{PAGE_SIZE, libsystem::RuntimeData, unicorn_error};
+
+const CHUNK: usize = PAGE_SIZE as usize;
+const MAX_RANGE: u64 = 64 * 1024 * 1024;
+
+pub fn copy(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let dest = cpu.reg_read(X0).map_err(unicorn_error)?;
+    let src = cpu.reg_read(X1).map_err(unicorn_error)?;
+    let length = cpu.reg_read(X2).map_err(unicorn_error)?;
+    validate_buffer(cpu, src, length, Prot::READ)?;
+    validate_buffer(cpu, dest, length, Prot::WRITE)?;
+    let copy_backwards = dest > src && dest - src < length;
+    let mut buffer = [0; CHUNK];
+    let mut copied = 0;
+    while copied < length {
+        let count = (length - copied).min(CHUNK as u64);
+        let offset = if copy_backwards {
+            length - copied - count
+        } else {
+            copied
+        };
+        let bytes = &mut buffer[..count as usize];
+        cpu.mem_read(src + offset, bytes).map_err(unicorn_error)?;
+        cpu.mem_write(dest + offset, bytes).map_err(unicorn_error)?;
+        copied += count;
+    }
+    // x0 still holds the destination pointer.
+    Ok(())
+}
+
+pub fn checked_copy(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let length = cpu.reg_read(X2).map_err(unicorn_error)?;
+    let capacity = cpu.reg_read(X3).map_err(unicorn_error)?;
+    if length > capacity {
+        return Err("__memcpy_chk size exceeds the destination capacity".into());
+    }
+    copy(cpu)
+}
+
+pub fn set(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let dest = cpu.reg_read(X0).map_err(unicorn_error)?;
+    let value = cpu.reg_read(X1).map_err(unicorn_error)? as u8;
+    let length = cpu.reg_read(X2).map_err(unicorn_error)?;
+    fill(cpu, dest, value, length)
+}
+
+pub fn zero(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let dest = cpu.reg_read(X0).map_err(unicorn_error)?;
+    let length = cpu.reg_read(X1).map_err(unicorn_error)?;
+    fill(cpu, dest, 0, length)
+}
+
+fn fill(
+    cpu: &mut Unicorn<'_, RuntimeData>,
+    dest: u64,
+    value: u8,
+    length: u64,
+) -> Result<(), String> {
+    validate_buffer(cpu, dest, length, Prot::WRITE)?;
+    let buffer = [value; CHUNK];
+    let mut offset = 0;
+    while offset < length {
+        let count = (length - offset).min(CHUNK as u64);
+        cpu.mem_write(dest + offset, &buffer[..count as usize])
+            .map_err(unicorn_error)?;
+        offset += count;
+    }
+    Ok(())
+}
+
+pub fn compare(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let lhs = cpu.reg_read(X0).map_err(unicorn_error)?;
+    let rhs = cpu.reg_read(X1).map_err(unicorn_error)?;
+    let length = cpu.reg_read(X2).map_err(unicorn_error)?;
+    validate_buffer(cpu, lhs, length, Prot::READ)?;
+    validate_buffer(cpu, rhs, length, Prot::READ)?;
+    let mut lhs_bytes = [0; CHUNK];
+    let mut rhs_bytes = [0; CHUNK];
+    let mut offset = 0;
+    while offset < length {
+        let count = (length - offset).min(CHUNK as u64) as usize;
+        cpu.mem_read(lhs + offset, &mut lhs_bytes[..count])
+            .map_err(unicorn_error)?;
+        cpu.mem_read(rhs + offset, &mut rhs_bytes[..count])
+            .map_err(unicorn_error)?;
+        if let Some((&a, &b)) = lhs_bytes[..count]
+            .iter()
+            .zip(&rhs_bytes[..count])
+            .find(|(a, b)| a != b)
+        {
+            let result = i32::from(a) - i32::from(b);
+            return cpu
+                .reg_write(X0, u64::from(result as u32))
+                .map_err(unicorn_error);
+        }
+        offset += count as u64;
+    }
+    cpu.reg_write(X0, 0).map_err(unicorn_error)
+}
+
+pub fn string_length(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let address = cpu.reg_read(X0).map_err(unicorn_error)?;
+    let regions = cpu.mem_regions().map_err(unicorn_error)?;
+    let mut buffer = [0; CHUNK];
+    let mut length = 0;
+    while length < MAX_RANGE {
+        let cursor = address
+            .checked_add(length)
+            .ok_or("strlen address overflows")?;
+        let region = regions
+            .iter()
+            .find(|region| {
+                region.begin <= cursor && cursor <= region.end && region.perms & Prot::READ.0 != 0
+            })
+            .ok_or("strlen reached unreadable guest memory")?;
+        let count = (region.end - cursor).min(CHUNK as u64 - 1) + 1;
+        let count = count.min(MAX_RANGE - length) as usize;
+        let bytes = &mut buffer[..count];
+        cpu.mem_read(cursor, bytes).map_err(unicorn_error)?;
+        if let Some(end) = bytes.iter().position(|byte| *byte == 0) {
+            return cpu
+                .reg_write(X0, length + end as u64)
+                .map_err(unicorn_error);
+        }
+        length += count as u64;
+    }
+    Err("strlen exceeded the 64 MiB scan limit".into())
+}
+
+pub fn validate_buffer(
+    cpu: &Unicorn<'_, RuntimeData>,
+    address: u64,
+    count: u64,
+    permission: Prot,
+) -> Result<(), String> {
+    if count == 0 {
+        return Ok(());
+    }
+    if count > MAX_RANGE {
+        return Err("buffer exceeds the 64 MiB limit".into());
+    }
+    let end = address
+        .checked_add(count - 1)
+        .ok_or("buffer address overflows")?;
+    let regions = cpu.mem_regions().map_err(unicorn_error)?;
+    let mut cursor = address;
+    loop {
+        let region = regions
+            .iter()
+            .find(|region| {
+                region.begin <= cursor && cursor <= region.end && region.perms & permission.0 != 0
+            })
+            .ok_or("buffer references guest memory without the required permission")?;
+        if region.end >= end {
+            return Ok(());
+        }
+        cursor = region.end + 1;
+    }
+}

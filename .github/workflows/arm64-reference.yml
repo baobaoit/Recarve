@@ -320,6 +320,69 @@ jobs:
           reference/heap > reference/heap-output.txt
           printf 'heap ok\n' | cmp - reference/heap-output.txt
 
+      - name: Capture native memory and string operations
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/memory.c" <<'C'
+          #include <stdlib.h>
+          #include <string.h>
+          #include <strings.h>
+          #include <unistd.h>
+
+          extern void *checked_copy(void *, const void *, size_t, size_t) __asm("___memcpy_chk");
+          static void *(*volatile guest_malloc)(size_t) = malloc;
+          static void (*volatile guest_free)(void *) = free;
+          static void *(*volatile guest_memcpy)(void *, const void *, size_t) = memcpy;
+          static void *(*volatile guest_memmove)(void *, const void *, size_t) = memmove;
+          static void *(*volatile guest_memset)(void *, int, size_t) = memset;
+          static int (*volatile guest_memcmp)(const void *, const void *, size_t) = memcmp;
+          static size_t (*volatile guest_strlen)(const char *) = strlen;
+          static void (*volatile guest_bzero)(void *, size_t) = bzero;
+          static ssize_t (*volatile guest_write)(int, const void *, size_t) = write;
+          static void *(*volatile guest_checked_copy)(void *, const void *, size_t, size_t) = checked_copy;
+
+          int main(int argc, char **argv) {
+              unsigned char *p = guest_malloc(8193);
+              unsigned char *q = guest_malloc(8192);
+              if (!p || !q)
+                  return 2;
+              if (argc > 1) {
+                  guest_checked_copy(q, "abc", 4, 2);
+                  return 3;
+              }
+              if (guest_memset(p, 0x1aa, 8193) != p || p[8192] != 0xaa)
+                  return 4;
+              if (guest_memcpy(q, p, 8192) != q || guest_memcmp(p, q, 8192) != 0)
+                  return 5;
+              q[4095] = 0x80;
+              if (guest_memcmp(q, p, 8192) >= 0 || guest_memcmp(p, q, 8192) <= 0)
+                  return 6;
+              p[0] = 0x10;
+              p[4095] = 0x20;
+              p[4096] = 0x30;
+              p[8191] = 0x40;
+              if (guest_memmove(p + 1, p, 8192) != p + 1 || p[1] != 0x10 ||
+                  p[4096] != 0x20 || p[4097] != 0x30 || p[8192] != 0x40)
+                  return 7;
+              if (guest_memmove(p, p + 1, 8192) != p || p[0] != 0x10 ||
+                  p[4095] != 0x20 || p[4096] != 0x30 || p[8191] != 0x40)
+                  return 8;
+              if (guest_checked_copy(q + 8190, "A", 2, 2) != q + 8190 ||
+                  guest_strlen((char *)q + 8190) != 1 || guest_strlen("A\0B") != 1)
+                  return 9;
+              guest_bzero(q, 8192);
+              if (q[0] || q[4095] || q[8191] || guest_strlen((char *)q) != 0)
+                  return 10;
+              guest_free(p);
+              guest_free(q);
+              return guest_write(1, "memory ok\n", 10) == 10 ? 0 : 11;
+          }
+          C
+          clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains "$RUNNER_TEMP/memory.c" -o reference/memory
+          reference/memory > reference/memory-output.txt
+          printf 'memory ok\n' | cmp - reference/memory-output.txt
+
       - name: Upload reference results
         if: always()
         uses: actions/upload-artifact@v4
@@ -437,3 +500,15 @@ jobs:
           set -euo pipefail
           target/debug/recarve run reference/heap > heap-output.txt
           cmp reference/heap-output.txt heap-output.txt
+
+      - name: Compare guest memory and string operations
+        shell: bash
+        run: |
+          set -euo pipefail
+          target/debug/recarve run reference/memory > memory-output.txt
+          cmp reference/memory-output.txt memory-output.txt
+          status=0
+          target/debug/recarve run reference/memory invalid > memory-rejected.txt 2> memory-error.txt || status=$?
+          test "$status" -eq 1
+          test ! -s memory-rejected.txt
+          grep -F '__memcpy_chk size exceeds the destination capacity' memory-error.txt
