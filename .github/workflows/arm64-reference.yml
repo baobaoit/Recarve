@@ -486,6 +486,65 @@ jobs:
           grep -F 'Assertion failed: (fixture assertion), function fixture, file fixture.c, line 42.' \
             reference/process-assert.err
 
+      - name: Capture native Darwin errno behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/errno.c" <<'C'
+          #include <errno.h>
+          #include <locale.h>
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <unistd.h>
+
+          static ssize_t (*volatile guest_read)(int, void *, size_t) = read;
+          static ssize_t (*volatile guest_write)(int, const void *, size_t) = write;
+          static void *(*volatile guest_malloc)(size_t) = malloc;
+          static void *(*volatile guest_calloc)(size_t, size_t) = calloc;
+          static void (*volatile guest_free)(void *) = free;
+          static char *(*volatile guest_setlocale)(int, const char *) = setlocale;
+          static size_t (*volatile guest_fread)(void *, size_t, size_t, FILE *) = fread;
+          static int (*volatile guest_ferror)(FILE *) = (ferror);
+
+          int main(int argc, char **argv) {
+              int *cell = &errno;
+              if (!cell || cell != &errno)
+                  return 2;
+              char byte;
+              if (argc > 1) {
+                  *cell = 0;
+                  if (guest_read(0, &byte, 1) != -1 || *cell != EISDIR)
+                      return 3;
+                  *cell = 0;
+                  return guest_fread(&byte, 1, 1, stdin) == 0 &&
+                      guest_ferror(stdin) && *cell == EISDIR ? 0 : 4;
+              }
+              *cell = 123;
+              if (guest_read(0, &byte, 1) != 1 || byte != 'E' || *cell != 123)
+                  return 5;
+              if (guest_read(-1, &byte, 1) != -1 || *cell != EBADF)
+                  return 6;
+              if (guest_write(-1, "E", 1) != -1 || *cell != EBADF)
+                  return 7;
+              if (guest_malloc(SIZE_MAX) || *cell != ENOMEM)
+                  return 8;
+              *cell = 0;
+              if (guest_calloc(SIZE_MAX, 2) || *cell != ENOMEM)
+                  return 9;
+              *cell = 123;
+              guest_free(NULL);
+              if (*cell != 123 || guest_setlocale(-1, "C") || *cell != EINVAL)
+                  return 10;
+              return guest_write(1, "errno ok\n", 9) == 9 ? 0 : 11;
+          }
+          C
+          clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains "$RUNNER_TEMP/errno.c" -o reference/errno
+          printf E > reference/errno-input.txt
+          reference/errno < reference/errno-input.txt > reference/errno-output.txt
+          printf 'errno ok\n' | cmp - reference/errno-output.txt
+          reference/errno directory < .
+
       - name: Upload reference results
         if: always()
         uses: actions/upload-artifact@v4
@@ -635,3 +694,11 @@ jobs:
           done
           diff -u reference/process-assert.err process-assert.err
           grep -F 'Stack protection failure in guest' process-stack.err
+
+      - name: Compare Darwin errno behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          target/debug/recarve run reference/errno < reference/errno-input.txt > errno-output.txt
+          cmp reference/errno-output.txt errno-output.txt
+          target/debug/recarve run reference/errno directory < .

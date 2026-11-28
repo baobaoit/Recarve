@@ -2,7 +2,9 @@ use std::io::{self, Read, Write};
 
 use unicorn_engine::{RegisterARM64, Unicorn, unicorn_const::Prot};
 
-use crate::{PAGE_SIZE, heap, locale, memory, memory::validate_buffer, process, unicorn_error};
+use crate::{
+    PAGE_SIZE, errno, heap, locale, memory, memory::validate_buffer, process, unicorn_error,
+};
 
 pub const LIBSYSTEM_PATH: &[u8] = b"/usr/lib/libSystem.B.dylib";
 const WRITE_ADDRESS: u64 = 0x7ffe_ffff_e000;
@@ -29,6 +31,7 @@ const ASSERT_ADDRESS: u64 = SETLOCALE_ADDRESS + 4;
 const STACK_PROBE_ADDRESS: u64 = ASSERT_ADDRESS + 4;
 const STACK_FAIL_ADDRESS: u64 = STACK_PROBE_ADDRESS + 4;
 const ABORT_ADDRESS: u64 = STACK_FAIL_ADDRESS + 4;
+const ERRNO_ADDRESS: u64 = ABORT_ADDRESS + 4;
 pub(crate) const STDIN_SLOT: u64 = WRITE_ADDRESS - PAGE_SIZE;
 const STDOUT_SLOT: u64 = STDIN_SLOT + 8;
 const STDIN_FILE: u64 = STDOUT_SLOT + 8;
@@ -82,6 +85,7 @@ pub fn symbol_address(name: &[u8]) -> Option<u64> {
         b"___stack_chk_fail" => Some(STACK_FAIL_ADDRESS),
         b"___stack_chk_guard" => Some(process::STACK_GUARD_ADDRESS),
         b"_abort" => Some(ABORT_ADDRESS),
+        b"___error" => Some(ERRNO_ADDRESS),
         b"___stdinp" => Some(STDIN_SLOT),
         b"___stdoutp" => Some(STDOUT_SLOT),
         _ => None,
@@ -98,12 +102,13 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         .map_err(unicorn_error)?;
     locale::install(cpu)?;
     process::install(cpu)?;
+    errno::install(cpu)?;
     cpu.mem_protect(STDIN_SLOT, PAGE_SIZE, Prot::READ)
         .map_err(unicorn_error)?;
 
     cpu.mem_map(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
-    let bridges: [(u64, Bridge); 24] = [
+    let bridges: [(u64, Bridge); 25] = [
         (WRITE_ADDRESS, |cpu| Stream::Stdout.transfer(cpu)),
         (READ_ADDRESS, |cpu| Stream::Stdin.transfer(cpu)),
         (GETC_ADDRESS, getc),
@@ -128,6 +133,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         (STACK_PROBE_ADDRESS, process::stack_probe),
         (STACK_FAIL_ADDRESS, process::stack_fail),
         (ABORT_ADDRESS, process::abort),
+        (ERRNO_ADDRESS, errno::address),
     ];
     for (address, bridge) in bridges {
         cpu.mem_write(address, &ARM64_RET).map_err(unicorn_error)?;
@@ -150,7 +156,7 @@ fn getc(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         return Err("_getc only supports stdin".into());
     }
     let mut byte = [0];
-    let read = read_stdio(cpu.get_data_mut(), &mut byte);
+    let read = read_stdio(cpu, &mut byte)?;
     let result = if read == 0 {
         u32::MAX
     } else {
@@ -178,7 +184,7 @@ fn fread(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     validate_buffer(cpu, address, total, Prot::WRITE)
         .map_err(|error| format!("_fread: {error}"))?;
     let mut bytes = vec![0; total as usize];
-    let read = read_stdio(cpu.get_data_mut(), &mut bytes);
+    let read = read_stdio(cpu, &mut bytes)?;
     if read != 0 {
         cpu.mem_write(address, &bytes[..read])
             .map_err(unicorn_error)?;
@@ -187,27 +193,28 @@ fn fread(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         .map_err(unicorn_error)
 }
 
-fn read_stdio(state: &mut RuntimeData, bytes: &mut [u8]) -> usize {
-    if state.stdin_eof {
-        return 0;
+fn read_stdio(cpu: &mut Unicorn<'_, RuntimeData>, bytes: &mut [u8]) -> Result<usize, String> {
+    if cpu.get_data().stdin_eof {
+        return Ok(0);
     }
     let mut stdin = io::stdin().lock();
     let mut transferred = 0;
     while transferred < bytes.len() {
         match stdin.read(&mut bytes[transferred..]) {
             Ok(0) => {
-                state.stdin_eof = true;
+                cpu.get_data_mut().stdin_eof = true;
                 break;
             }
             Ok(count) => transferred += count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => {
-                state.stdin_error = true;
+            Err(error) => {
+                cpu.get_data_mut().stdin_error = true;
+                errno::set(cpu, errno::from_io_error(error.kind()))?;
                 break;
             }
         }
     }
-    transferred
+    Ok(transferred)
 }
 
 fn feof(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
@@ -257,21 +264,25 @@ fn fwrite(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         match stdout.write(&bytes[written..]) {
             Ok(0) => {
                 cpu.get_data_mut().stdout_error = true;
+                errno::set(cpu, errno::EIO)?;
                 break;
             }
             Ok(length) => written += length,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => {
+            Err(error) => {
                 cpu.get_data_mut().stdout_error = true;
+                errno::set(cpu, errno::from_io_error(error.kind()))?;
                 break;
             }
         }
     }
-    let completed = if stdout.flush().is_ok() {
-        written as u64 / size
-    } else {
-        cpu.get_data_mut().stdout_error = true;
-        0
+    let completed = match stdout.flush() {
+        Ok(()) => written as u64 / size,
+        Err(error) => {
+            cpu.get_data_mut().stdout_error = true;
+            errno::set(cpu, errno::from_io_error(error.kind()))?;
+            0
+        }
     };
     cpu.reg_write(RegisterARM64::X0, completed)
         .map_err(unicorn_error)
@@ -279,35 +290,36 @@ fn fwrite(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
 impl Stream {
     fn transfer(self, cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
-        let (name, expected_fd, permission) = match self {
-            Self::Stdin => ("_read", 0, Prot::WRITE),
-            Self::Stdout => ("_write", 1, Prot::READ),
+        let (expected_fd, permission) = match self {
+            Self::Stdin => (0, Prot::WRITE),
+            Self::Stdout => (1, Prot::READ),
         };
         let descriptor = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)? as u32;
         if descriptor != expected_fd {
-            return Err(format!(
-                "{name} only supports descriptor {expected_fd}, received {descriptor}"
-            ));
+            return errno::fail_io(cpu, errno::EBADF);
         }
         let address = cpu.reg_read(RegisterARM64::X1).map_err(unicorn_error)?;
         let count = cpu.reg_read(RegisterARM64::X2).map_err(unicorn_error)?;
-        let length = usize::try_from(count)
+        let Some(length) = usize::try_from(count)
             .ok()
             .filter(|length| *length <= MAX_IO)
-            .ok_or_else(|| format!("{name} buffer exceeds the 1 MiB limit"))?;
+        else {
+            return errno::fail_io(cpu, errno::EINVAL);
+        };
         if length == 0 {
             return cpu.reg_write(RegisterARM64::X0, 0).map_err(unicorn_error);
         }
-        validate_buffer(cpu, address, count, permission)
-            .map_err(|error| format!("{name}: {error}"))?;
+        if validate_buffer(cpu, address, count, permission).is_err() {
+            return errno::fail_io(cpu, errno::EFAULT);
+        }
 
         let mut bytes = vec![0; length];
         let transferred = match self {
             Self::Stdin => {
-                let read = io::stdin()
-                    .lock()
-                    .read(&mut bytes)
-                    .map_err(|error| format!("_read from stdin: {error}"))?;
+                let read = match io::stdin().lock().read(&mut bytes) {
+                    Ok(read) => read,
+                    Err(error) => return errno::fail_io(cpu, errno::from_io_error(error.kind())),
+                };
                 if read != 0 {
                     cpu.mem_write(address, &bytes[..read])
                         .map_err(unicorn_error)?;
@@ -317,13 +329,13 @@ impl Stream {
             Self::Stdout => {
                 cpu.mem_read(address, &mut bytes).map_err(unicorn_error)?;
                 let mut stdout = io::stdout().lock();
-                let written = stdout
+                match stdout
                     .write(&bytes)
-                    .map_err(|error| format!("_write to stdout: {error}"))?;
-                stdout
-                    .flush()
-                    .map_err(|error| format!("_write to stdout: {error}"))?;
-                written
+                    .and_then(|written| stdout.flush().map(|()| written))
+                {
+                    Ok(written) => written,
+                    Err(error) => return errno::fail_io(cpu, errno::from_io_error(error.kind())),
+                }
             }
         };
         cpu.reg_write(RegisterARM64::X0, transferred as u64)

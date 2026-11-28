@@ -1,5 +1,6 @@
 use std::{env, ffi::OsStr, fs, process::ExitCode};
 
+mod errno;
 mod executable;
 mod heap;
 mod inspect;

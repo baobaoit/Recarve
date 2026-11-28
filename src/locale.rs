@@ -5,6 +5,7 @@ use unicorn_engine::{
 };
 
 use crate::{
+    errno,
     libsystem::{RuntimeData, STDIN_SLOT},
     memory::validate_buffer,
     unicorn_error,
@@ -84,7 +85,11 @@ pub fn set_locale(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let name = cpu.reg_read(X1).map_err(unicorn_error)?;
     // LC_ALL, LC_COLLATE, LC_CTYPE, LC_MONETARY, LC_NUMERIC, LC_TIME, LC_MESSAGES.
     // The guest environment is empty and only the C locale is available.
-    let result = if category <= 6 && selects_c(cpu, name)? {
+    if category > 6 {
+        errno::set(cpu, errno::EINVAL)?;
+        return cpu.reg_write(X0, 0).map_err(unicorn_error);
+    }
+    let result = if selects_c(cpu, name)? {
         C_NAME_ADDRESS
     } else {
         0

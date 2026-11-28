@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use unicorn_engine::{RegisterARM64, Unicorn, unicorn_const::Prot};
 
-use crate::{PAGE_SIZE, libsystem::RuntimeData, unicorn_error};
+use crate::{PAGE_SIZE, errno, libsystem::RuntimeData, unicorn_error};
 
 const HEAP_START: u64 = 0x6000_0000_0000;
 const HEAP_SIZE: u64 = 64 * 1024 * 1024;
@@ -138,6 +138,9 @@ fn release(cpu: &mut Unicorn<'_, RuntimeData>, address: u64) -> Result<(), Strin
 }
 
 fn return_pointer(cpu: &mut Unicorn<'_, RuntimeData>, address: u64) -> Result<(), String> {
+    if address == 0 {
+        errno::set(cpu, errno::ENOMEM)?;
+    }
     cpu.reg_write(RegisterARM64::X0, address)
         .map_err(unicorn_error)
 }

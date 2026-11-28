@@ -34,10 +34,13 @@ environment.
 The runtime provides a per-execution stack guard, checks stack probes against
 the guest stack mapping, and reports guest assertions or stack check failures
 on stderr. Guest aborts produce exit status 134.
+The guest has one writable Darwin `errno` cell. Supported descriptor I/O,
+stdio host errors, allocation failures, and invalid locale categories set
+Darwin error numbers. Successful operations leave the cell unchanged.
 The workflow compares their results with native ARM64 fixtures for legacy
 eager binds and `DYLD_CHAINED_PTR_64_OFFSET` binds and rebases. Legacy rebases,
 weak and lazy binds, other chained pointer formats, Darwin syscalls, and
-guest `errno` remain outside this milestone.
+additional Darwin APIs remain outside this milestone.
 
 ## ARM64 execution probe
 
