@@ -23,6 +23,8 @@ executable are passed through `argc` and `argv`. The environment is empty.
 The `libSystem` bridge supports `_read`, `getc` and `fread` on stdin, and
 `_write` and `fwrite` on stdout. Guest `FILE *` values are opaque stream handles
 with status queries through `feof` and `ferror`.
+The guest heap supports `malloc`, `calloc`, `realloc`, and `free` within a
+64 MiB address range, using page-sized mappings.
 The workflow compares their results with native ARM64 fixtures for legacy
 eager binds and `DYLD_CHAINED_PTR_64_OFFSET` binds and rebases. Legacy rebases,
 weak and lazy binds, other chained pointer formats, Darwin syscalls, and

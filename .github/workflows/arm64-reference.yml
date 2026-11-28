@@ -264,6 +264,62 @@ jobs:
           test ! -s reference/block-empty.out
           reference/block-stdio error < .
 
+      - name: Capture native guest heap behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/heap.c" <<'C'
+          #include <stdint.h>
+          #include <stdlib.h>
+          #include <unistd.h>
+
+          static void *(*volatile guest_malloc)(size_t) = malloc;
+          static void *(*volatile guest_calloc)(size_t, size_t) = calloc;
+          static void *(*volatile guest_realloc)(void *, size_t) = realloc;
+          static void (*volatile guest_free)(void *) = free;
+          static ssize_t (*volatile guest_write)(int, const void *, size_t) = write;
+
+          int main(void) {
+              unsigned char *p = guest_realloc(NULL, 16);
+              unsigned char *q = guest_malloc(16);
+              if (!p || !q || p == q || (uintptr_t)p % 16 != 0)
+                  return 2;
+              p[0] = 'H';
+              p[15] = 255;
+              q[0] = 42;
+
+              p = guest_realloc(p, 8193);
+              if (!p || p[0] != 'H' || p[15] != 255 || q[0] != 42)
+                  return 3;
+              p[4096] = 17;
+              p[8192] = 99;
+              p = guest_realloc(p, 16385);
+              if (!p || p[4096] != 17 || p[8192] != 99)
+                  return 4;
+              if (guest_realloc(p, SIZE_MAX) != NULL || p[8192] != 99)
+                  return 5;
+              p = guest_realloc(p, 8);
+              if (!p || p[0] != 'H')
+                  return 6;
+              guest_free(p);
+              guest_free(q);
+              guest_free(NULL);
+
+              unsigned char *zeroes = guest_calloc(32, 3);
+              if (!zeroes || guest_calloc(SIZE_MAX, 2) != NULL)
+                  return 7;
+              for (size_t i = 0; i < 96; ++i) {
+                  if (zeroes[i] != 0)
+                      return 8;
+              }
+              guest_free(zeroes);
+              return guest_write(1, "heap ok\n", 8) == 8 ? 0 : 9;
+          }
+          C
+          clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains "$RUNNER_TEMP/heap.c" -o reference/heap
+          reference/heap > reference/heap-output.txt
+          printf 'heap ok\n' | cmp - reference/heap-output.txt
+
       - name: Upload reference results
         if: always()
         uses: actions/upload-artifact@v4
@@ -374,3 +430,10 @@ jobs:
             cmp "reference/block-$scenario.out" block-output.bin
           done
           target/debug/recarve run reference/block-stdio error < .
+
+      - name: Compare guest heap behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          target/debug/recarve run reference/heap > heap-output.txt
+          cmp reference/heap-output.txt heap-output.txt

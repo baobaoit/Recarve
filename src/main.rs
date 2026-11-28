@@ -1,6 +1,7 @@
 use std::{env, ffi::OsStr, fs, process::ExitCode};
 
 mod executable;
+mod heap;
 mod inspect;
 mod libsystem;
 
