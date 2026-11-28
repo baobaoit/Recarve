@@ -28,6 +28,9 @@ The guest heap supports `malloc`, `calloc`, `realloc`, and `free` within a
 Memory bridges include `memcpy`, `memmove`, `memset`, `memcmp`, `bzero`,
 `strlen`, and `__memcpy_chk`. They operate on guest memory and limit each
 buffer or string scan to 64 MiB.
+The Darwin `C` locale exposes `_DefaultRuneLocale` and `__maskrune`.
+`setlocale` supports queries and selection of `C` with the empty guest
+environment.
 The workflow compares their results with native ARM64 fixtures for legacy
 eager binds and `DYLD_CHAINED_PTR_64_OFFSET` binds and rebases. Legacy rebases,
 weak and lazy binds, other chained pointer formats, Darwin syscalls, and

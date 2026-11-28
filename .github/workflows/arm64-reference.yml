@@ -383,6 +383,49 @@ jobs:
           reference/memory > reference/memory-output.txt
           printf 'memory ok\n' | cmp - reference/memory-output.txt
 
+      - name: Capture native C locale tables and rune classification
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/locale.c" <<'C'
+          #include <locale.h>
+          #include <runetype.h>
+          #include <unistd.h>
+
+          extern int mask_rune(int, unsigned long) __asm("___maskrune");
+          static int (*volatile guest_mask)(int, unsigned long) = mask_rune;
+          static char *(*volatile guest_setlocale)(int, const char *) = setlocale;
+          static ssize_t (*volatile guest_write)(int, const void *, size_t) = write;
+
+          static int is_c(const char *name) {
+              return name && name[0] == 'C' && name[1] == '\0';
+          }
+
+          int main(void) {
+              if (!is_c(guest_setlocale(LC_ALL, "C")) ||
+                  !is_c(guest_setlocale(LC_CTYPE, 0)) ||
+                  !is_c(guest_setlocale(LC_NUMERIC, "")) ||
+                  guest_setlocale(LC_ALL, "recarve-invalid-locale") ||
+                  guest_setlocale(99, "C") ||
+                  !is_c(guest_setlocale(LC_ALL, 0)))
+                  return 2;
+
+              for (int c = 0; c < _CACHED_RUNES; ++c)
+                  if ((unsigned int)guest_mask(c, 0xffffffffUL) != _DefaultRuneLocale.__runetype[c])
+                      return 3;
+              if (guest_mask(-1, 0xffffffffUL) || guest_mask(256, 0xffffffffUL) ||
+                  guest_mask('9', 0x400UL) != 0x400)
+                  return 4;
+              if (guest_write(1, &_DefaultRuneLocale, sizeof(_DefaultRuneLocale)) !=
+                  sizeof(_DefaultRuneLocale))
+                  return 5;
+              return 0;
+          }
+          C
+          clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains "$RUNNER_TEMP/locale.c" -o reference/locale
+          LC_ALL=C LANG=C reference/locale > reference/locale-output.bin
+          test "$(wc -c < reference/locale-output.bin | tr -d ' ')" = 3208
+
       - name: Upload reference results
         if: always()
         uses: actions/upload-artifact@v4
@@ -512,3 +555,10 @@ jobs:
           test "$status" -eq 1
           test ! -s memory-rejected.txt
           grep -F '__memcpy_chk size exceeds the destination capacity' memory-error.txt
+
+      - name: Compare C locale tables and rune classification
+        shell: bash
+        run: |
+          set -euo pipefail
+          target/debug/recarve run reference/locale > locale-output.bin
+          cmp reference/locale-output.bin locale-output.bin

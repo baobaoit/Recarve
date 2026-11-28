@@ -4,6 +4,7 @@ mod executable;
 mod heap;
 mod inspect;
 mod libsystem;
+mod locale;
 mod memory;
 
 use object::{Architecture, BinaryFormat, Object, ObjectKind, ObjectSection};
