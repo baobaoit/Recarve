@@ -146,7 +146,10 @@ fn render(cpu: &Unicorn<'_, RuntimeData>, format: u64, mut args: u64) -> Result<
         if left {
             output.extend_from_slice(&field);
             output.resize(output.len() + padding, b' ');
-        } else if zero_pad && precision.is_none() && matches!(spec, b'd' | b'i' | b'u' | b'x' | b'X') {
+        } else if zero_pad
+            && precision.is_none()
+            && matches!(spec, b'd' | b'i' | b'u' | b'x' | b'X')
+        {
             if field.first() == Some(&b'-') {
                 output.push(b'-');
                 output.resize(output.len() + padding, b'0');
