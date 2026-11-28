@@ -9,6 +9,9 @@ const WRITE_ADDRESS: u64 = 0x7ffe_ffff_e000;
 const READ_ADDRESS: u64 = WRITE_ADDRESS + 4;
 const GETC_ADDRESS: u64 = READ_ADDRESS + 4;
 const FWRITE_ADDRESS: u64 = GETC_ADDRESS + 4;
+const FREAD_ADDRESS: u64 = FWRITE_ADDRESS + 4;
+const FEOF_ADDRESS: u64 = FREAD_ADDRESS + 4;
+const FERROR_ADDRESS: u64 = FEOF_ADDRESS + 4;
 const STDIN_SLOT: u64 = WRITE_ADDRESS - PAGE_SIZE;
 const STDOUT_SLOT: u64 = STDIN_SLOT + 8;
 const STDIN_FILE: u64 = STDOUT_SLOT + 8;
@@ -16,13 +19,21 @@ const STDOUT_FILE: u64 = STDIN_FILE + 8;
 const ARM64_RET: [u8; 4] = 0xd65f_03c0_u32.to_le_bytes();
 const MAX_IO: usize = 1024 * 1024;
 
+#[derive(Default)]
+pub struct RuntimeData {
+    pub bridge_error: Option<String>,
+    stdin_eof: bool,
+    stdin_error: bool,
+    stdout_error: bool,
+}
+
 #[derive(Clone, Copy)]
 enum Stream {
     Stdin,
     Stdout,
 }
 
-type Bridge = fn(&mut Unicorn<'_, Option<String>>) -> Result<(), String>;
+type Bridge = fn(&mut Unicorn<'_, RuntimeData>) -> Result<(), String>;
 
 pub fn symbol_address(name: &[u8]) -> Option<u64> {
     match name {
@@ -30,13 +41,16 @@ pub fn symbol_address(name: &[u8]) -> Option<u64> {
         b"_write" => Some(WRITE_ADDRESS),
         b"_getc" => Some(GETC_ADDRESS),
         b"_fwrite" => Some(FWRITE_ADDRESS),
+        b"_fread" => Some(FREAD_ADDRESS),
+        b"_feof" => Some(FEOF_ADDRESS),
+        b"_ferror" => Some(FERROR_ADDRESS),
         b"___stdinp" => Some(STDIN_SLOT),
         b"___stdoutp" => Some(STDOUT_SLOT),
         _ => None,
     }
 }
 
-pub fn install(cpu: &mut Unicorn<'_, Option<String>>) -> Result<(), String> {
+pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     cpu.mem_map(STDIN_SLOT, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
     // Darwin imports pointer variables. The pointed-to FILE handles are opaque in the guest.
@@ -49,17 +63,20 @@ pub fn install(cpu: &mut Unicorn<'_, Option<String>>) -> Result<(), String> {
 
     cpu.mem_map(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
-    let bridges: [(u64, Bridge); 4] = [
+    let bridges: [(u64, Bridge); 7] = [
         (WRITE_ADDRESS, |cpu| Stream::Stdout.transfer(cpu)),
         (READ_ADDRESS, |cpu| Stream::Stdin.transfer(cpu)),
         (GETC_ADDRESS, getc),
         (FWRITE_ADDRESS, fwrite),
+        (FREAD_ADDRESS, fread),
+        (FEOF_ADDRESS, feof),
+        (FERROR_ADDRESS, ferror),
     ];
     for (address, bridge) in bridges {
         cpu.mem_write(address, &ARM64_RET).map_err(unicorn_error)?;
         cpu.add_code_hook(address, address, move |cpu, _, _| {
             if let Err(error) = bridge(cpu) {
-                *cpu.get_data_mut() = Some(error);
+                cpu.get_data_mut().bridge_error = Some(error);
                 let _ = cpu.emu_stop();
             }
         })
@@ -70,16 +87,13 @@ pub fn install(cpu: &mut Unicorn<'_, Option<String>>) -> Result<(), String> {
     Ok(())
 }
 
-fn getc(cpu: &mut Unicorn<'_, Option<String>>) -> Result<(), String> {
+fn getc(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let stream = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)?;
     if stream != STDIN_FILE {
         return Err("_getc only supports stdin".into());
     }
     let mut byte = [0];
-    let read = io::stdin()
-        .lock()
-        .read(&mut byte)
-        .map_err(|error| format!("_getc from stdin: {error}"))?;
+    let read = read_stdio(cpu.get_data_mut(), &mut byte);
     let result = if read == 0 {
         u32::MAX
     } else {
@@ -89,7 +103,79 @@ fn getc(cpu: &mut Unicorn<'_, Option<String>>) -> Result<(), String> {
         .map_err(unicorn_error)
 }
 
-fn fwrite(cpu: &mut Unicorn<'_, Option<String>>) -> Result<(), String> {
+fn fread(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let address = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)?;
+    let size = cpu.reg_read(RegisterARM64::X1).map_err(unicorn_error)?;
+    let count = cpu.reg_read(RegisterARM64::X2).map_err(unicorn_error)?;
+    let stream = cpu.reg_read(RegisterARM64::X3).map_err(unicorn_error)?;
+    let total = size
+        .checked_mul(count)
+        .filter(|total| *total <= MAX_IO as u64)
+        .ok_or("_fread buffer exceeds the 1 MiB limit")?;
+    if total == 0 {
+        return cpu.reg_write(RegisterARM64::X0, 0).map_err(unicorn_error);
+    }
+    if stream != STDIN_FILE {
+        return Err("_fread only supports stdin".into());
+    }
+    validate_buffer(cpu, address, total, Prot::WRITE)
+        .map_err(|error| format!("_fread: {error}"))?;
+    let mut bytes = vec![0; total as usize];
+    let read = read_stdio(cpu.get_data_mut(), &mut bytes);
+    if read != 0 {
+        cpu.mem_write(address, &bytes[..read])
+            .map_err(unicorn_error)?;
+    }
+    cpu.reg_write(RegisterARM64::X0, read as u64 / size)
+        .map_err(unicorn_error)
+}
+
+fn read_stdio(state: &mut RuntimeData, bytes: &mut [u8]) -> usize {
+    if state.stdin_eof {
+        return 0;
+    }
+    let mut stdin = io::stdin().lock();
+    let mut transferred = 0;
+    while transferred < bytes.len() {
+        match stdin.read(&mut bytes[transferred..]) {
+            Ok(0) => {
+                state.stdin_eof = true;
+                break;
+            }
+            Ok(count) => transferred += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                state.stdin_error = true;
+                break;
+            }
+        }
+    }
+    transferred
+}
+
+fn feof(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let stream = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)?;
+    let eof = match stream {
+        STDIN_FILE => cpu.get_data().stdin_eof,
+        STDOUT_FILE => false,
+        _ => return Err("_feof expects stdin or stdout".into()),
+    };
+    cpu.reg_write(RegisterARM64::X0, u64::from(eof))
+        .map_err(unicorn_error)
+}
+
+fn ferror(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let stream = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)?;
+    let error = match stream {
+        STDIN_FILE => cpu.get_data().stdin_error,
+        STDOUT_FILE => cpu.get_data().stdout_error,
+        _ => return Err("_ferror expects stdin or stdout".into()),
+    };
+    cpu.reg_write(RegisterARM64::X0, u64::from(error))
+        .map_err(unicorn_error)
+}
+
+fn fwrite(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let address = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)?;
     let size = cpu.reg_read(RegisterARM64::X1).map_err(unicorn_error)?;
     let count = cpu.reg_read(RegisterARM64::X2).map_err(unicorn_error)?;
@@ -109,16 +195,33 @@ fn fwrite(cpu: &mut Unicorn<'_, Option<String>>) -> Result<(), String> {
     let mut bytes = vec![0; total as usize];
     cpu.mem_read(address, &mut bytes).map_err(unicorn_error)?;
     let mut stdout = io::stdout().lock();
-    stdout
-        .write_all(&bytes)
-        .and_then(|()| stdout.flush())
-        .map_err(|error| format!("_fwrite to stdout: {error}"))?;
-    cpu.reg_write(RegisterARM64::X0, count)
+    let mut written = 0;
+    while written < bytes.len() {
+        match stdout.write(&bytes[written..]) {
+            Ok(0) => {
+                cpu.get_data_mut().stdout_error = true;
+                break;
+            }
+            Ok(length) => written += length,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                cpu.get_data_mut().stdout_error = true;
+                break;
+            }
+        }
+    }
+    let completed = if stdout.flush().is_ok() {
+        written as u64 / size
+    } else {
+        cpu.get_data_mut().stdout_error = true;
+        0
+    };
+    cpu.reg_write(RegisterARM64::X0, completed)
         .map_err(unicorn_error)
 }
 
 impl Stream {
-    fn transfer(self, cpu: &mut Unicorn<'_, Option<String>>) -> Result<(), String> {
+    fn transfer(self, cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         let (name, expected_fd, permission) = match self {
             Self::Stdin => ("_read", 0, Prot::WRITE),
             Self::Stdout => ("_write", 1, Prot::READ),
@@ -172,7 +275,7 @@ impl Stream {
 }
 
 fn validate_buffer(
-    cpu: &Unicorn<'_, Option<String>>,
+    cpu: &Unicorn<'_, RuntimeData>,
     address: u64,
     count: u64,
     permission: Prot,

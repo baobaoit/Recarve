@@ -217,6 +217,53 @@ jobs:
           reference/stdio < /dev/null > reference/stdio-empty.bin
           test ! -s reference/stdio-empty.bin
 
+      - name: Capture native block reads and stdio status
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/block-stdio.c" <<'C'
+          #include <stdio.h>
+
+          static size_t (*volatile guest_fread)(void *, size_t, size_t, FILE *) = fread;
+          static size_t (*volatile guest_fwrite)(const void *, size_t, size_t, FILE *) = fwrite;
+          static int (*volatile guest_feof)(FILE *) = (feof);
+          static int (*volatile guest_ferror)(FILE *) = (ferror);
+          static int (*volatile guest_getc)(FILE *) = (getc);
+
+          int main(int argc, char **argv) {
+              unsigned char buffer[6];
+              if (guest_fread(buffer, 0, 2, stdin) != 0 ||
+                  guest_feof(stdin) || guest_ferror(stdin))
+                  return 2;
+              if (argc == 2) {
+                  if (guest_fread(buffer, 3, 2, stdin) != 0 ||
+                      guest_feof(stdin) || !guest_ferror(stdin))
+                      return 3;
+                  return guest_getc(stdin) == EOF && guest_ferror(stdin) ? 0 : 4;
+              }
+              size_t count;
+              do {
+                  count = guest_fread(buffer, 3, 2, stdin);
+                  if (guest_ferror(stdin) || (count == 2 && guest_feof(stdin)))
+                      return 5;
+                  if (guest_fwrite(buffer, 3, count, stdout) != count || guest_ferror(stdout))
+                      return 6;
+              } while (count == 2);
+              return guest_feof(stdin) && guest_getc(stdin) == EOF ? 0 : 7;
+          }
+          C
+          clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains "$RUNNER_TEMP/block-stdio.c" -o reference/block-stdio
+          printf 'ABCDEF' > reference/block-exact.in
+          printf 'ABCDEFghij' > reference/block-partial.in
+          : > reference/block-empty.in
+          for scenario in exact partial empty; do
+            reference/block-stdio < "reference/block-$scenario.in" > "reference/block-$scenario.out"
+          done
+          cmp reference/block-exact.in reference/block-exact.out
+          printf 'ABCDEFghi' | cmp - reference/block-partial.out
+          test ! -s reference/block-empty.out
+          reference/block-stdio error < .
+
       - name: Upload reference results
         if: always()
         uses: actions/upload-artifact@v4
@@ -317,3 +364,13 @@ jobs:
           cmp reference/stdio-output.bin stdio-output.bin
           target/debug/recarve run reference/stdio < /dev/null > stdio-empty.bin
           cmp reference/stdio-empty.bin stdio-empty.bin
+
+      - name: Compare block reads and stdio status
+        shell: bash
+        run: |
+          set -euo pipefail
+          for scenario in exact partial empty; do
+            target/debug/recarve run reference/block-stdio < "reference/block-$scenario.in" > block-output.bin
+            cmp "reference/block-$scenario.out" block-output.bin
+          done
+          target/debug/recarve run reference/block-stdio error < .

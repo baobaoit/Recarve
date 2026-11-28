@@ -12,7 +12,7 @@ use unicorn_engine::{
 use crate::{
     PAGE_SIZE,
     inspect::{MachOError, arm64_image},
-    libsystem::{self, LIBSYSTEM_PATH},
+    libsystem::{self, LIBSYSTEM_PATH, RuntimeData},
     unicorn_error,
 };
 
@@ -123,7 +123,7 @@ pub fn run(bytes: &[u8], args: &[OsString]) -> Result<u8, MachOError> {
         .checked_add(relative_entry)
         .ok_or("LC_MAIN virtual address overflows")?;
 
-    let mut cpu = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, None::<String>)
+    let mut cpu = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, RuntimeData::default())
         .map_err(unicorn_error)?;
     let mut mapped_bytes = 0_u64;
     for &segment in &segments {
@@ -214,7 +214,7 @@ pub fn run(bytes: &[u8], args: &[OsString]) -> Result<u8, MachOError> {
         cpu.reg_write(register, value).map_err(unicorn_error)?;
     }
     let outcome = cpu.emu_start(pc, RETURN_ADDRESS, 0, INSTRUCTION_LIMIT);
-    if let Some(error) = cpu.get_data_mut().take() {
+    if let Some(error) = cpu.get_data_mut().bridge_error.take() {
         return Err(error.into());
     }
     outcome.map_err(unicorn_error)?;
@@ -225,7 +225,7 @@ pub fn run(bytes: &[u8], args: &[OsString]) -> Result<u8, MachOError> {
 }
 
 fn make_initial_stack(
-    cpu: &mut Unicorn<'_, Option<String>>,
+    cpu: &mut Unicorn<'_, RuntimeData>,
     args: &[OsString],
 ) -> Result<u64, MachOError> {
     // argc, argv pointers and terminator, empty envp and apple vectors.
@@ -257,7 +257,7 @@ fn make_initial_stack(
 }
 
 fn apply_chained_fixups(
-    cpu: &mut Unicorn<'_, Option<String>>,
+    cpu: &mut Unicorn<'_, RuntimeData>,
     fixups: DyldChainedFixups<'_, Endianness>,
     segments: &[&macho::SegmentCommand64<Endianness>],
     image_base: u64,
@@ -335,7 +335,7 @@ fn apply_chained_fixups(
 }
 
 fn map_segment(
-    cpu: &mut Unicorn<'_, Option<String>>,
+    cpu: &mut Unicorn<'_, RuntimeData>,
     segment: &macho::SegmentCommand64<Endianness>,
     endian: Endianness,
     bytes: &[u8],
