@@ -1,6 +1,7 @@
 name: macOS ARM64 reference
 
 on:
+  workflow_call:
   workflow_dispatch:
   push:
     branches:
@@ -948,6 +949,31 @@ jobs:
           env -i reference/environment > reference/environment-output.txt
           printf 'environment ok\n' | cmp - reference/environment-output.txt
 
+      - name: Capture runtime diagnostic inputs
+        id: step_22_capture_runtime_diagnostic_inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'not a Mach-O executable\n' > reference/diagnostic-invalid.macho
+          cat > "$RUNNER_TEMP/diagnostic-x86_64.c" <<'C'
+          int main(void) { return 0; }
+          C
+          cat > "$RUNNER_TEMP/diagnostic-unsupported.c" <<'C'
+          #include <unistd.h>
+
+          static uid_t (*volatile guest_getuid)(void) = getuid;
+
+          int main(void) {
+              (void)guest_getuid();
+              return 0;
+          }
+          C
+          clang -arch x86_64 "$RUNNER_TEMP/diagnostic-x86_64.c" -o reference/diagnostic-x86_64
+          clang -arch arm64 -O0 -Wl,-fixup_chains "$RUNNER_TEMP/diagnostic-unsupported.c" -o reference/diagnostic-unsupported
+          nm -u reference/diagnostic-unsupported > reference/diagnostic-unsupported-imports.txt
+          grep -q '_getuid' reference/diagnostic-unsupported-imports.txt
+          reference/diagnostic-unsupported
+
       - name: Upload reference results
         id: step_21_upload_reference_results
         if: always()
@@ -963,7 +989,6 @@ jobs:
         env:
           STEP_RESULTS: ${{ toJSON(steps) }}
           JOB_STATUS: ${{ job.status }}
-          REFERENCE_ARTIFACT: ${{ steps.step_21_upload_reference_results.outputs.artifact-url }}
         run: |
           python3 - <<'PY'
           import html
@@ -997,6 +1022,10 @@ jobs:
               "Recarve jq exit status": "jq-add-status.txt",
               "Recarve jq version": "jq-version.txt",
               "Recarve jq compile-error status": "jq-invalid.status",
+              "Missing executable status": "diagnostic-missing.status",
+              "Invalid executable status": "diagnostic-invalid.status",
+              "Wrong architecture status": "diagnostic-x86_64.status",
+              "Unsupported import status": "diagnostic-unsupported.status",
               "Native add42 result": "reference/add42-stdout.txt",
               "Native exit42 status": "reference/exit42-status.txt",
               "Recarve add42 result": "x86-stdout.txt",
@@ -1013,9 +1042,12 @@ jobs:
                   values.append(f"- {label}: <code>{value}</code>")
           if values:
               output.extend(["", "### Captured values", "", *values])
-          artifact = os.environ.get("REFERENCE_ARTIFACT")
+          artifact = steps.get("step_21_upload_reference_results", {}).get("outputs", {}).get("artifact-url")
           if artifact:
               output.extend(["", f"[Download native reference artifacts]({artifact})"])
+          replay_artifact = steps.get("step_25_upload_replay_results", {}).get("outputs", {}).get("artifact-url")
+          if replay_artifact:
+              output.extend(["", f"[Download Linux replay results]({replay_artifact})"])
           output.extend(["", "Expand any step in the job log for its commands and full output."])
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
               summary.write("\n".join(output) + "\n")
@@ -1285,5 +1317,58 @@ jobs:
           cmp reference/jq-invalid.status jq-invalid.status
           cmp reference/jq-invalid.out jq-invalid.out
           cmp reference/jq-invalid.err jq-invalid.err
+
+      - name: Check runtime diagnostics
+        id: step_24_check_runtime_diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          check_diagnostic() {
+            name=$1
+            executable=$2
+            status=0
+            target/debug/recarve run "$executable" > "diagnostic-$name.out" 2> "diagnostic-$name.err" || status=$?
+            printf '%s\n' "$status" > "diagnostic-$name.status"
+            test "$status" -ne 0
+            test ! -s "diagnostic-$name.out"
+          }
+
+          check_diagnostic missing reference/diagnostic-missing
+          check_diagnostic invalid reference/diagnostic-invalid.macho
+          check_diagnostic x86_64 reference/diagnostic-x86_64
+          check_diagnostic unsupported reference/diagnostic-unsupported
+
+          grep -Eq 'recarve:.*cannot read.*diagnostic-missing' diagnostic-missing.err
+          grep -Eq 'recarve:.*(Mach-O|magic)' diagnostic-invalid.err
+          grep -Eq 'recarve:.*ARM64' diagnostic-x86_64.err
+          grep -Eq 'recarve:.*unsupported import _getuid' diagnostic-unsupported.err
+
+      - name: Upload Linux replay results
+        id: step_25_upload_replay_results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64-reference-linux-replay
+          path: |
+            *-output.txt
+            *-status.txt
+            x86-stdout.txt
+            write-stdout.txt
+            write-chained.txt
+            memory-rejected.txt
+            memory-error.txt
+            *-output.bin
+            *-empty.bin
+            standard-*.bin
+            process-*.err
+            descriptors.out
+            descriptors.err
+            jq-*.txt
+            jq-*.out
+            jq-*.err
+            jq-*.status
+            diagnostic-*
+          if-no-files-found: ignore
 
       - *write_summary

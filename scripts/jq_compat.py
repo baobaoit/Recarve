@@ -3,11 +3,13 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
 import signal
 import subprocess
+import tempfile
 import time
 
 SUITES = (
@@ -69,6 +71,7 @@ def collect(args):
     root = args.source.resolve()
     report = args.report.resolve()
     report.mkdir(parents=True, exist_ok=True)
+    (report / "results.json").unlink(missing_ok=True)
     binary = args.binary.resolve()
     if hashlib.sha256(binary.read_bytes()).hexdigest() != JQ_SHA256:
         raise SystemExit("Unexpected jq Mach-O SHA-256")
@@ -106,59 +109,180 @@ exec "$JQ_MACHO" "$@"
         "suite_commit": revision,
         "results": {},
     }
+    write_results(report, results)
     for name in SUITES:
         results["results"][name] = run(
             [bash, "--posix", *(["-x"] if name == "shtest" else []), f"./tests/{name}"], root, env, b"", report, name, args.suite_timeout,
         )
+        write_results(report, results)
     for name, (options, stdin) in CASES.items():
         command = [str(args.recarve.resolve()), "run", str(binary)] if args.recarve else [str(binary)]
         results["results"][name] = run(
             command + options, root, env, stdin, report, name, min(args.suite_timeout, 60),
         )
-    (report / "results.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+        write_results(report, results)
+
+
+def write_results(report: Path, results: dict) -> None:
+    """Replace results.json atomically so interrupted collection stays readable."""
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=report,
+            prefix="results.json.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+            json.dump(results, temporary_file, indent=2)
+            temporary_file.write("\n")
+        temporary_path.replace(report / "results.json")
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
+def load_report(directory: Path) -> dict:
+    """Load and validate the required identity fields in a runner report."""
+    results_path = directory / "results.json"
+    try:
+        report = json.loads(results_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"cannot read {results_path}: {error}") from error
+    if not isinstance(report, dict):
+        raise ValueError(f"{results_path} must contain a JSON object")
+
+    runner = report.get("runner")
+    if not isinstance(runner, str) or not runner.strip():
+        raise ValueError(f"{results_path} has no valid runner")
+    if report.get("binary_sha256") != JQ_SHA256:
+        raise ValueError(f"{results_path} does not identify the pinned jq executable")
+    if report.get("suite_commit") != SOURCE_COMMIT:
+        raise ValueError(f"{results_path} does not identify the pinned jq test revision")
+    if not isinstance(report.get("results"), dict):
+        raise ValueError(f"{results_path} has no valid results object")
+    return report
+
+
+def validate_result(record: object, side: str) -> str | None:
+    """Return a readable validation error for one test result, if any."""
+    if not isinstance(record, dict):
+        return f"missing or invalid {side} result"
+    status = record.get("status")
+    if status not in ("completed", "timed out"):
+        return f"invalid {side} status"
+    seconds = record.get("seconds")
+    if (
+        isinstance(seconds, bool)
+        or not isinstance(seconds, (int, float))
+        or (isinstance(seconds, float) and not math.isfinite(seconds))
+        or seconds < 0
+    ):
+        return f"invalid {side} duration"
+    exit_code = record.get("exit")
+    if status == "completed":
+        if isinstance(exit_code, bool) or not isinstance(exit_code, int):
+            return f"invalid {side} exit status"
+    elif exit_code is not None:
+        return f"invalid {side} timeout exit status"
+    return None
 
 
 def summarize(args):
-    results_path = args.report / "results.json"
-    if not results_path.is_file():
-        publish("## jq compatibility\n\nThe job stopped before collecting jq results. See the job log.\n")
-        return 1
-    local = json.loads(results_path.read_text(encoding="utf-8"))
-    native = local
+    local = None
+    native = None
+    local_error = None
+    native_error = None
+    try:
+        local = load_report(args.report)
+    except ValueError as error:
+        local_error = str(error)
+
     if args.baseline:
-        native = json.loads((args.baseline / "results.json").read_text(encoding="utf-8"))
-        for field in ("binary_sha256", "suite_commit"):
-            if native[field] != local[field]:
-                raise SystemExit(f"Baseline and target disagree on {field}")
+        try:
+            native = load_report(args.baseline)
+        except ValueError as error:
+            native_error = str(error)
+        if native is not None and native["runner"] != "Darwin arm64":
+            native_error = f"native report runner is {native['runner']}, expected Darwin arm64"
+            native = None
+    else:
+        native = local
+        native_error = local_error
+        if native is not None and native["runner"] != "Darwin arm64":
+            native_error = f"native report runner is {native['runner']}, expected Darwin arm64"
+            native = None
+
+    runner = local["runner"] if local is not None else f"{platform.system()} {platform.machine()}"
     lines = [
-        f"## jq compatibility · {local['runner']}",
+        f"## jq compatibility · {runner}",
         "",
-        f"jq source: `{local['suite_commit']}`  ",
-        f"Mach-O SHA-256: `{local['binary_sha256']}`",
+        f"jq source: `{SOURCE_COMMIT}`  ",
+        f"Mach-O SHA-256: `{JQ_SHA256}`",
         "",
         "| Group or case | Native exit | Observed exit | Result |",
         "| --- | --- | --- | --- |",
     ]
     failures = 0
     for name in (*SUITES, *CASES):
-        expected = native["results"][name]
-        actual = local["results"][name]
         differences = []
         expected_native_exit = {"compile-error": 3, "exit-status": 7}.get(name, 0)
-        if expected["status"] != "completed" or expected["exit"] != expected_native_exit:
-            differences.append("native baseline failed")
-        if actual["status"] != "completed":
-            differences.append(actual["status"])
-        elif actual["exit"] != expected["exit"]:
-            differences.append("exit")
-        if args.baseline and name in CASES:
+        expected = native["results"].get(name) if native is not None else None
+        actual = local["results"].get(name) if local is not None else None
+        expected_exit = "—"
+        actual_exit = "—"
+
+        if native_error:
+            differences.append(f"native report invalid: {native_error}")
+        elif expected is not None:
+            issue = validate_result(expected, "native")
+            if issue:
+                differences.append(issue)
+            elif expected["status"] != "completed" or expected["exit"] != expected_native_exit:
+                differences.append("native baseline failed")
+            expected_exit = expected["exit"] if expected["exit"] is not None else "—"
+        else:
+            differences.append("missing native result")
+
+        if local_error:
+            differences.append(f"target report invalid: {local_error}")
+        elif actual is not None:
+            issue = validate_result(actual, "target")
+            if issue:
+                differences.append(issue)
+            elif actual["status"] != "completed":
+                differences.append("timed out")
+            elif expected is not None and actual["exit"] != expected["exit"]:
+                differences.append("exit")
+            elif native is None:
+                differences.append("cannot compare without native report")
+            actual_exit = actual["exit"] if actual["exit"] is not None else "—"
+        else:
+            differences.append("missing target result")
+
+        if name in CASES and native is not None:
             for stream in ("stdout", "stderr"):
                 filename = f"{name}.{stream}"
-                if (args.report / filename).read_bytes() != (args.baseline / filename).read_bytes():
+                try:
+                    expected_bytes = (args.baseline / filename).read_bytes() if args.baseline else (args.report / filename).read_bytes()
+                except OSError as error:
+                    differences.append(f"missing native {stream}: {error}")
+                    continue
+                if args.baseline:
+                    try:
+                        actual_bytes = (args.report / filename).read_bytes()
+                    except OSError as error:
+                        differences.append(f"missing target {stream}: {error}")
+                        continue
+                else:
+                    actual_bytes = expected_bytes
+                if actual_bytes != expected_bytes:
                     differences.append(stream)
         failures += bool(differences)
         result = ", ".join(differences) if differences else "match" if args.baseline else "pass"
-        lines.append(f"| `{name}` | {expected['exit']} | {actual['exit']} | {result} |")
+        lines.append(f"| `{name}` | {expected_exit} | {actual_exit} | {result} |")
     lines.extend([
         "",
         f"**{len(SUITES) + len(CASES) - failures} matched or passed, {failures} failed.**",

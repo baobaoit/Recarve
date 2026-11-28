@@ -1,6 +1,7 @@
 name: jq 1.8.1 compatibility matrix
 
 on:
+  workflow_call:
   workflow_dispatch:
   push:
     branches:
@@ -26,12 +27,15 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        id: checkout
         with:
           persist-credentials: false
       - uses: actions/setup-python@v5
+        id: python
         with:
           python-version: '3.12'
       - name: Download the upstream release
+        id: release
         shell: bash
         run: |
           set -euo pipefail
@@ -42,6 +46,7 @@ jobs:
             --output jq-release/jq-macos-arm64
           chmod u+x jq-release/jq-macos-arm64
       - name: Check out release test sources
+        id: source
         uses: actions/checkout@v4
         with:
           repository: jqlang/jq
@@ -49,6 +54,7 @@ jobs:
           path: jq-source
           persist-credentials: false
       - name: Run jq release suites natively
+        id: collect
         run: python scripts/jq_compat.py collect --source jq-source --binary jq-release/jq-macos-arm64 --report native-report
       - name: Upload baseline binary, logs and results
         id: upload
@@ -59,12 +65,50 @@ jobs:
           path: |
             jq-release/
             native-report/
-          if-no-files-found: error
+          if-no-files-found: ignore
       - name: Publish native summary
         if: always()
+        shell: bash
         env:
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          PYTHON_OUTCOME: ${{ steps.python.outcome }}
+          RELEASE_OUTCOME: ${{ steps.release.outcome }}
+          SOURCE_OUTCOME: ${{ steps.source.outcome }}
+          COLLECT_OUTCOME: ${{ steps.collect.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
           JQ_REPORT_ARTIFACT: ${{ steps.upload.outputs.artifact-url }}
-        run: python scripts/jq_compat.py summarize --report native-report
+        run: |
+          set +e
+          {
+            printf '### Native setup stages\n\n'
+            printf '| Stage | Outcome |\n| --- | --- |\n'
+            printf '| Checkout | %s |\n| Python setup | %s |\n| Download jq | %s |\n| Check out jq tests | %s |\n| Collect native results | %s |\n| Upload baseline | %s |\n' \
+              "$CHECKOUT_OUTCOME" "$PYTHON_OUTCOME" "$RELEASE_OUTCOME" \
+              "$SOURCE_OUTCOME" "$COLLECT_OUTCOME" "$UPLOAD_OUTCOME"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          setup_failed=0
+          for outcome in "$CHECKOUT_OUTCOME" "$PYTHON_OUTCOME" "$RELEASE_OUTCOME" \
+            "$SOURCE_OUTCOME" "$COLLECT_OUTCOME" "$UPLOAD_OUTCOME"; do
+            if [ "$outcome" != success ]; then
+              setup_failed=1
+            fi
+          done
+
+          if [ "$PYTHON_OUTCOME" = success ] && command -v python >/dev/null 2>&1; then
+            python scripts/jq_compat.py summarize --report native-report
+            summary_status=$?
+          else
+            printf '\nNative comparison could not run because Python setup failed.\n' >> "$GITHUB_STEP_SUMMARY"
+            if [ -n "$JQ_REPORT_ARTIFACT" ]; then
+              printf '\n[Download native baseline and logs](%s)\n' "$JQ_REPORT_ARTIFACT" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            summary_status=1
+          fi
+          if [ "$setup_failed" -ne 0 ]; then
+            exit 1
+          fi
+          exit "$summary_status"
 
   compare:
     name: Recarve · ${{ matrix.target }} x86_64
@@ -87,14 +131,18 @@ jobs:
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
+        id: checkout
         with:
           persist-credentials: false
       - uses: actions/setup-python@v5
+        id: python
         with:
           python-version: '3.12'
       - name: Verify runner architecture
+        id: architecture
         run: python -c "import platform, sys; print(platform.machine()); sys.exit(platform.machine().lower() not in ('x86_64', 'amd64'))"
       - name: Check out release test sources
+        id: source
         uses: actions/checkout@v4
         with:
           repository: jqlang/jq
@@ -102,16 +150,19 @@ jobs:
           path: jq-source
           persist-credentials: false
       - uses: actions/download-artifact@v4
+        id: baseline
         with:
           name: jq-macos-arm64-baseline
           path: baseline
       - name: Locate libclang on Mac Intel
+        id: libclang_mac
         if: runner.os == 'macOS'
         shell: bash
         run: |
           set -euo pipefail
           printf 'LIBCLANG_PATH=%s\n' "$(dirname "$(xcrun --find clang)")/../lib" >> "$GITHUB_ENV"
       - name: Locate libclang on Windows
+        id: libclang_windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -140,14 +191,50 @@ jobs:
           JQ_REPORT_ARTIFACT: ${{ steps.upload.outputs.artifact-url }}
           BUILD_STATUS: ${{ steps.build.outcome }}
           COLLECT_STATUS: ${{ steps.collect.outcome }}
+          CHECKOUT_STATUS: ${{ steps.checkout.outcome }}
+          PYTHON_STATUS: ${{ steps.python.outcome }}
+          ARCHITECTURE_STATUS: ${{ steps.architecture.outcome }}
+          SOURCE_STATUS: ${{ steps.source.outcome }}
+          BASELINE_STATUS: ${{ steps.baseline.outcome }}
+          LIBCLANG_MAC_STATUS: ${{ steps.libclang_mac.outcome }}
+          LIBCLANG_WINDOWS_STATUS: ${{ steps.libclang_windows.outcome }}
+          UPLOAD_STATUS: ${{ steps.upload.outcome }}
         run: |
-          if [ ! -f target-report/results.json ]; then
-            {
-              printf '## jq compatibility · %s\n\n' "$RUNNER_OS"
-              printf '| Stage | Outcome |\n| --- | --- |\n'
-              printf '| Build Recarve | %s |\n| Collect jq results | %s |\n' "$BUILD_STATUS" "$COLLECT_STATUS"
-              printf '\nSee the job logs for the failure before comparison.\n'
-            } >> "$GITHUB_STEP_SUMMARY"
+          set +e
+          {
+            printf '### Setup stages · %s %s\n\n' "$RUNNER_OS" "$RUNNER_ARCH"
+            printf '| Stage | Outcome |\n| --- | --- |\n'
+            printf '| Checkout | %s |\n| Python setup | %s |\n| Architecture check | %s |\n| Check out jq tests | %s |\n| Download native baseline | %s |\n| macOS libclang setup | %s |\n| Windows libclang setup | %s |\n| Build Recarve | %s |\n| Collect jq results | %s |\n| Upload target report | %s |\n' \
+              "$CHECKOUT_STATUS" "$PYTHON_STATUS" "$ARCHITECTURE_STATUS" \
+              "$SOURCE_STATUS" "$BASELINE_STATUS" "$LIBCLANG_MAC_STATUS" \
+              "$LIBCLANG_WINDOWS_STATUS" "$BUILD_STATUS" "$COLLECT_STATUS" "$UPLOAD_STATUS"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          setup_failed=0
+          for outcome in "$CHECKOUT_STATUS" "$PYTHON_STATUS" "$ARCHITECTURE_STATUS" \
+            "$SOURCE_STATUS" "$BASELINE_STATUS" "$BUILD_STATUS" "$COLLECT_STATUS" "$UPLOAD_STATUS"; do
+            if [ "$outcome" != success ]; then
+              setup_failed=1
+            fi
+          done
+          if [ "$RUNNER_OS" = macOS ] && [ "$LIBCLANG_MAC_STATUS" != success ]; then
+            setup_failed=1
+          fi
+          if [ "$RUNNER_OS" = Windows ] && [ "$LIBCLANG_WINDOWS_STATUS" != success ]; then
+            setup_failed=1
+          fi
+
+          if [ "$PYTHON_STATUS" = success ] && command -v python >/dev/null 2>&1; then
+            python scripts/jq_compat.py summarize --report target-report --baseline baseline/native-report
+            summary_status=$?
+          else
+            printf '\nComparison could not run because Python setup failed.\n' >> "$GITHUB_STEP_SUMMARY"
+            if [ -n "$JQ_REPORT_ARTIFACT" ]; then
+              printf '\n[Download target logs and results](%s)\n' "$JQ_REPORT_ARTIFACT" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            summary_status=1
+          fi
+          if [ "$setup_failed" -ne 0 ]; then
             exit 1
           fi
-          python scripts/jq_compat.py summarize --report target-report --baseline baseline/native-report
+          exit "$summary_status"

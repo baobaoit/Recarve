@@ -1,0 +1,58 @@
+name: Recarve milestone validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust formatting and locked tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake libclang-dev
+          rustup toolchain install stable --profile minimal --component rustfmt
+      - name: Check Rust formatting
+        run: cargo +stable fmt --all -- --check
+      - name: Run locked Cargo tests
+        if: ${{ !cancelled() }}
+        run: cargo +stable test --locked
+
+  lint:
+    name: Workflow lint and harness tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run harness regression tests
+        run: python -m unittest discover -s scripts -p test_jq_compat.py
+      - name: Lint workflows
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' | sha256sum --check
+          tar -xzf actionlint.tar.gz actionlint
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes=
+
+  arm64-reference:
+    name: ARM64 reference and Linux replay
+    uses: ./.github/workflows/arm64-reference.yml
+
+  jq-compatibility:
+    name: jq compatibility matrix
+    uses: ./.github/workflows/jq-compatibility.yml
