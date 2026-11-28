@@ -2,6 +2,9 @@ name: Recarve milestone validation
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - recarve/arm64-probe
 
 permissions:
   contents: read
