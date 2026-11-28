@@ -170,3 +170,132 @@ pub fn validate_buffer(
         cursor = region.end + 1;
     }
 }
+
+pub(crate) fn read_string(cpu: &Unicorn<'_, RuntimeData>, address: u64) -> Result<Vec<u8>, String> {
+    let length = c_string_length(cpu, address, MAX_RANGE)?;
+    let mut data = vec![0; length as usize + 1];
+    cpu.mem_read(address, &mut data).map_err(unicorn_error)?;
+    Ok(data)
+}
+
+pub fn duplicate_string(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let input = cpu.reg_read(X0).map_err(unicorn_error)?;
+    let data = read_string(cpu, input)?;
+    let address = crate::heap::allocate(cpu, data.len() as u64)?;
+    if address == 0 {
+        crate::errno::set(cpu, crate::errno::ENOMEM)?;
+    } else {
+        cpu.mem_write(address, &data).map_err(unicorn_error)?;
+    }
+    cpu.reg_write(X0, address).map_err(unicorn_error)
+}
+
+pub fn copy_string(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let destination = cpu.reg_read(X0).map_err(unicorn_error)?;
+    let source = cpu.reg_read(X1).map_err(unicorn_error)?;
+    let data = read_string(cpu, source)?;
+    validate_buffer(cpu, destination, data.len() as u64, Prot::WRITE)?;
+    cpu.mem_write(destination, &data).map_err(unicorn_error)
+}
+
+pub fn compare_strings(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let lhs = read_string(cpu, cpu.reg_read(X0).map_err(unicorn_error)?)?;
+    let rhs = read_string(cpu, cpu.reg_read(X1).map_err(unicorn_error)?)?;
+    let difference = lhs
+        .iter()
+        .zip(rhs)
+        .find_map(|(&a, b)| (a != b).then_some(i32::from(a) - i32::from(b)))
+        .unwrap_or(0);
+    cpu.reg_write(X0, u64::from(difference as u32))
+        .map_err(unicorn_error)
+}
+
+pub fn find_string_byte(cpu: &mut Unicorn<'_, RuntimeData>, reverse: bool) -> Result<(), String> {
+    let address = cpu.reg_read(X0).map_err(unicorn_error)?;
+    let byte = cpu.reg_read(X1).map_err(unicorn_error)? as u8;
+    let data = read_string(cpu, address)?;
+    let position = if reverse {
+        data.iter().rposition(|&b| b == byte)
+    } else {
+        data.iter().position(|&b| b == byte)
+    };
+    let result = position.map_or(0, |index| address + index as u64);
+    cpu.reg_write(X0, result).map_err(unicorn_error)
+}
+
+pub(crate) fn read_byte(cpu: &Unicorn<'_, RuntimeData>, address: u64) -> Result<u8, String> {
+    let mut byte = [0];
+    validate_buffer(cpu, address, 1, Prot::READ)?;
+    cpu.mem_read(address, &mut byte).map_err(unicorn_error)?;
+    Ok(byte[0])
+}
+
+pub fn compare_string_prefix(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let lhs = cpu.reg_read(X0).map_err(unicorn_error)?;
+    let rhs = cpu.reg_read(X1).map_err(unicorn_error)?;
+    let count = cpu.reg_read(X2).map_err(unicorn_error)?;
+    for offset in 0..count.min(MAX_RANGE) {
+        let a = read_byte(
+            cpu,
+            lhs.checked_add(offset).ok_or("strncmp address overflow")?,
+        )?;
+        let b = read_byte(
+            cpu,
+            rhs.checked_add(offset).ok_or("strncmp address overflow")?,
+        )?;
+        if a != b || a == 0 {
+            let difference = i32::from(a) - i32::from(b);
+            return cpu
+                .reg_write(X0, u64::from(difference as u32))
+                .map_err(unicorn_error);
+        }
+    }
+    if count > MAX_RANGE {
+        return Err("strncmp exceeded the 64 MiB scan limit".into());
+    }
+    cpu.reg_write(X0, 0).map_err(unicorn_error)
+}
+
+fn read_range(
+    cpu: &Unicorn<'_, RuntimeData>,
+    address: u64,
+    length: u64,
+) -> Result<Vec<u8>, String> {
+    validate_buffer(cpu, address, length, Prot::READ)?;
+    let mut data = vec![0; length as usize];
+    if length != 0 {
+        cpu.mem_read(address, &mut data).map_err(unicorn_error)?;
+    }
+    Ok(data)
+}
+
+pub fn find_byte(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let address = cpu.reg_read(X0).map_err(unicorn_error)?;
+    let byte = cpu.reg_read(X1).map_err(unicorn_error)? as u8;
+    let count = cpu.reg_read(X2).map_err(unicorn_error)?;
+    let data = read_range(cpu, address, count)?;
+    let result = data
+        .iter()
+        .position(|&element| element == byte)
+        .map_or(0, |offset| address + offset as u64);
+    cpu.reg_write(X0, result).map_err(unicorn_error)
+}
+
+pub fn find_subslice(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let address = cpu.reg_read(X0).map_err(unicorn_error)?;
+    let count = cpu.reg_read(X1).map_err(unicorn_error)?;
+    let needle_address = cpu.reg_read(X2).map_err(unicorn_error)?;
+    let needle_count = cpu.reg_read(X3).map_err(unicorn_error)?;
+    let result = if needle_count == 0 {
+        address
+    } else if needle_count > count {
+        0
+    } else {
+        let data = read_range(cpu, address, count)?;
+        let needle = read_range(cpu, needle_address, needle_count)?;
+        data.windows(needle.len())
+            .position(|window| window == needle)
+            .map_or(0, |offset| address + offset as u64)
+    };
+    cpu.reg_write(X0, result).map_err(unicorn_error)
+}

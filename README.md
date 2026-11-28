@@ -25,7 +25,7 @@ forwards `_write`, `fwrite`, `fputs`, and `fputc` to stdout or stderr
 and supports `fflush` for output streams. Guest `FILE *` values are opaque
 stream handles with queries through `fileno`, `feof`, and `ferror`.
 The guest heap supports `malloc`, `calloc`, `realloc`, and `free` within a
-64 MiB address range, using page-sized mappings.
+64 MiB arena, with 16-byte-aligned allocations.
 Memory bridges include `memcpy`, `memmove`, `memset`, `memcmp`, `bzero`,
 `strlen`, and `__memcpy_chk`. They operate on guest memory and limit each
 buffer or string scan to 64 MiB.
@@ -78,3 +78,17 @@ ARM64 Mach-O object's `__TEXT,__text` section. Use a leaf function that
 takes one unsigned 64-bit argument and returns through the link register.
 The workflow captures native results for `jq` as a separate reference for
 future executable loading and linking work.
+
+## Run the upstream ARM64 release of jq
+
+Download `jq-macos-arm64` from the jq 1.8.1 release and run it with:
+
+```sh
+printf '[6,12,24]\n' | cargo run -- run ./jq-macos-arm64 add
+```
+
+The workflow compares the same upstream Mach-O on Apple Silicon and Linux
+x86_64 for version reporting, basic JSON filters, raw output, null input, and a
+compile error. Recarve reports an unsupported strong chained import when the
+guest tries to access it. The runtime currently uses one guest thread and has
+partial Darwin stdio, filesystem, and format-string support.

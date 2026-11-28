@@ -1,4 +1,4 @@
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 
 use unicorn_engine::{RegisterARM64, Unicorn, unicorn_const::Prot};
 
@@ -47,7 +47,28 @@ const DIRNAME_ADDRESS: u64 = CLOSE_ADDRESS + 4;
 const GETENV_ADDRESS: u64 = DIRNAME_ADDRESS + 4;
 const SETENV_ADDRESS: u64 = GETENV_ADDRESS + 4;
 const UNSETENV_ADDRESS: u64 = SETENV_ADDRESS + 4;
-pub(crate) const MATH_BASE: u64 = UNSETENV_ADDRESS + 4;
+const ISATTY_ADDRESS: u64 = UNSETENV_ADDRESS + 4;
+const STRDUP_ADDRESS: u64 = ISATTY_ADDRESS + 4;
+const STRCMP_ADDRESS: u64 = STRDUP_ADDRESS + 4;
+const STRCHR_ADDRESS: u64 = STRCMP_ADDRESS + 4;
+const STRRCHR_ADDRESS: u64 = STRCHR_ADDRESS + 4;
+const STRCPY_ADDRESS: u64 = STRRCHR_ADDRESS + 4;
+const PATHCONF_ADDRESS: u64 = STRCPY_ADDRESS + 4;
+const REALPATH_EXT_ADDRESS: u64 = PATHCONF_ADDRESS + 4;
+const PTHREAD_ONCE_ADDRESS: u64 = REALPATH_EXT_ADDRESS + 4;
+const PTHREAD_KEY_CREATE_ADDRESS: u64 = PTHREAD_ONCE_ADDRESS + 4;
+const PTHREAD_GETSPECIFIC_ADDRESS: u64 = PTHREAD_KEY_CREATE_ADDRESS + 4;
+const PTHREAD_SETSPECIFIC_ADDRESS: u64 = PTHREAD_GETSPECIFIC_ADDRESS + 4;
+const STRNCMP_ADDRESS: u64 = PTHREAD_SETSPECIFIC_ADDRESS + 4;
+const MEMCHR_ADDRESS: u64 = STRNCMP_ADDRESS + 4;
+const MEMMEM_ADDRESS: u64 = MEMCHR_ADDRESS + 4;
+const VSNPRINTF_ADDRESS: u64 = MEMMEM_ADDRESS + 4;
+const SNPRINTF_ADDRESS: u64 = VSNPRINTF_ADDRESS + 4;
+const FGETS_ADDRESS: u64 = SNPRINTF_ADDRESS + 4;
+const FCLOSE_ADDRESS: u64 = FGETS_ADDRESS + 4;
+const PRINTF_ADDRESS: u64 = FCLOSE_ADDRESS + 4;
+const FPRINTF_ADDRESS: u64 = PRINTF_ADDRESS + 4;
+pub(crate) const MATH_BASE: u64 = FPRINTF_ADDRESS + 4;
 pub(crate) const STDIN_SLOT: u64 = WRITE_ADDRESS - PAGE_SIZE;
 const STDOUT_SLOT: u64 = STDIN_SLOT + 8;
 const STDIN_FILE: u64 = STDOUT_SLOT + 8;
@@ -64,6 +85,7 @@ pub struct RuntimeData {
     pub termination: Option<process::Termination>,
     pub exit_callbacks: Vec<u64>,
     pub heap: heap::Heap,
+    pub threads: crate::threads::ThreadState,
     pub environment: crate::environment::Environment,
     stdin_eof: bool,
     stdin_error: bool,
@@ -128,6 +150,27 @@ pub fn symbol_address(name: &[u8]) -> Option<u64> {
         b"_getenv" => Some(GETENV_ADDRESS),
         b"_setenv" => Some(SETENV_ADDRESS),
         b"_unsetenv" => Some(UNSETENV_ADDRESS),
+        b"_isatty" => Some(ISATTY_ADDRESS),
+        b"_strdup" => Some(STRDUP_ADDRESS),
+        b"_strcmp" => Some(STRCMP_ADDRESS),
+        b"_strchr" => Some(STRCHR_ADDRESS),
+        b"_strrchr" => Some(STRRCHR_ADDRESS),
+        b"_strcpy" => Some(STRCPY_ADDRESS),
+        b"_pathconf" => Some(PATHCONF_ADDRESS),
+        b"_realpath$DARWIN_EXTSN" => Some(REALPATH_EXT_ADDRESS),
+        b"_pthread_once" => Some(PTHREAD_ONCE_ADDRESS),
+        b"_pthread_key_create" => Some(PTHREAD_KEY_CREATE_ADDRESS),
+        b"_pthread_getspecific" => Some(PTHREAD_GETSPECIFIC_ADDRESS),
+        b"_pthread_setspecific" => Some(PTHREAD_SETSPECIFIC_ADDRESS),
+        b"_strncmp" => Some(STRNCMP_ADDRESS),
+        b"_memchr" => Some(MEMCHR_ADDRESS),
+        b"_memmem" => Some(MEMMEM_ADDRESS),
+        b"_vsnprintf" => Some(VSNPRINTF_ADDRESS),
+        b"_snprintf" => Some(SNPRINTF_ADDRESS),
+        b"_fgets" => Some(FGETS_ADDRESS),
+        b"_fclose" => Some(FCLOSE_ADDRESS),
+        b"_printf" => Some(PRINTF_ADDRESS),
+        b"_fprintf" => Some(FPRINTF_ADDRESS),
         _ => math::symbol_address(name),
     }
 }
@@ -152,7 +195,27 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
     cpu.mem_map(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
-    let bridges: [(u64, Bridge); 40] = [
+    let bridges: [(u64, Bridge); 61] = [
+        (FPRINTF_ADDRESS, crate::format::fprintf),
+        (PRINTF_ADDRESS, crate::format::printf),
+        (FCLOSE_ADDRESS, fclose),
+        (FGETS_ADDRESS, fgets),
+        (SNPRINTF_ADDRESS, crate::format::snprintf),
+        (VSNPRINTF_ADDRESS, crate::format::vsnprintf),
+        (MEMMEM_ADDRESS, memory::find_subslice),
+        (MEMCHR_ADDRESS, memory::find_byte),
+        (STRNCMP_ADDRESS, memory::compare_string_prefix),
+        (PTHREAD_SETSPECIFIC_ADDRESS, crate::threads::set_specific),
+        (PTHREAD_GETSPECIFIC_ADDRESS, crate::threads::get_specific),
+        (PTHREAD_KEY_CREATE_ADDRESS, crate::threads::key_create),
+        (PTHREAD_ONCE_ADDRESS, crate::threads::once),
+        (REALPATH_EXT_ADDRESS, crate::path::realpath),
+        (PATHCONF_ADDRESS, crate::path::pathconf),
+        (STRCPY_ADDRESS, memory::copy_string),
+        (STRRCHR_ADDRESS, |cpu| memory::find_string_byte(cpu, true)),
+        (STRCHR_ADDRESS, |cpu| memory::find_string_byte(cpu, false)),
+        (STRCMP_ADDRESS, memory::compare_strings),
+        (STRDUP_ADDRESS, memory::duplicate_string),
         (WRITE_ADDRESS, write_descriptor),
         (READ_ADDRESS, read_descriptor),
         (GETC_ADDRESS, getc),
@@ -166,6 +229,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         (GETENV_ADDRESS, crate::environment::getenv),
         (SETENV_ADDRESS, crate::environment::setenv),
         (UNSETENV_ADDRESS, crate::environment::unsetenv),
+        (ISATTY_ADDRESS, isatty),
         (FPUTC_ADDRESS, fputc),
         (FPUTS_ADDRESS, fputs),
         (FFLUSH_ADDRESS, fflush),
@@ -198,6 +262,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         install_bridge(cpu, address, bridge)?;
     }
     math::install(cpu)?;
+    crate::threads::install(cpu, WRITE_ADDRESS + 0xf00)?;
     cpu.mem_protect(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::EXEC)
         .map_err(unicorn_error)?;
     Ok(())
@@ -550,4 +615,96 @@ impl Output {
         }
         Ok((written, error.is_some()))
     }
+}
+
+fn isatty(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let fd = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)? as u32 as usize;
+    let is_terminal = match cpu.get_data().closed_descriptors.get(fd) {
+        Some(false) => match fd {
+            0 => io::stdin().is_terminal(),
+            1 => io::stdout().is_terminal(),
+            _ => io::stderr().is_terminal(),
+        },
+        _ => {
+            errno::set(cpu, errno::EBADF)?;
+            return cpu.reg_write(RegisterARM64::X0, 0).map_err(unicorn_error);
+        }
+    };
+    if !is_terminal {
+        errno::set(cpu, 25)?; // Darwin ENOTTY.
+    }
+    cpu.reg_write(RegisterARM64::X0, u64::from(is_terminal))
+        .map_err(unicorn_error)
+}
+
+fn fgets(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    use RegisterARM64::{X0, X1, X2};
+    let address = cpu.reg_read(X0).map_err(unicorn_error)?;
+    let capacity = cpu.reg_read(X1).map_err(unicorn_error)? as i32;
+    let stream = cpu.reg_read(X2).map_err(unicorn_error)?;
+    if stream != STDIN_FILE {
+        return Err("_fgets only supports stdin".into());
+    }
+    if capacity <= 0 {
+        return cpu.reg_write(X0, 0).map_err(unicorn_error);
+    }
+    let capacity = capacity as usize;
+    if capacity > MAX_IO {
+        return Err("_fgets buffer exceeds the 1 MiB limit".into());
+    }
+    validate_buffer(cpu, address, capacity as u64, Prot::WRITE)?;
+    let mut line = Vec::new();
+    let mut byte = [0];
+    while line.len() + 1 < capacity {
+        if read_stdio(cpu, &mut byte)? == 0 {
+            if line.is_empty() || !cpu.get_data().stdin_eof {
+                return cpu.reg_write(X0, 0).map_err(unicorn_error);
+            }
+            break;
+        }
+        line.push(byte[0]);
+        if byte[0] == b'\n' {
+            break;
+        }
+    }
+    line.push(0);
+    cpu.mem_write(address, &line).map_err(unicorn_error)?;
+    Ok(())
+}
+
+fn fclose(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    use RegisterARM64::X0;
+    let stream = cpu.reg_read(X0).map_err(unicorn_error)?;
+    let descriptor = match stream {
+        STDIN_FILE => 0,
+        STDOUT_FILE => 1,
+        STDERR_FILE => 2,
+        _ => return errno::fail_io(cpu, errno::EBADF),
+    };
+    let already_closed = cpu.get_data().closed_descriptors[descriptor];
+    cpu.get_data_mut().closed_descriptors[descriptor] = true;
+    if already_closed {
+        errno::fail_io(cpu, errno::EBADF)
+    } else {
+        cpu.reg_write(X0, 0).map_err(unicorn_error)
+    }
+}
+
+pub(crate) fn write_formatted(
+    cpu: &mut Unicorn<'_, RuntimeData>,
+    stream: Option<u64>,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let output = match stream {
+        Some(handle) => Output::from_handle(handle)?,
+        None => Output::Stdout,
+    };
+    let (count, failed) = output.write_stdio(cpu, bytes)?;
+    let result = if failed {
+        u64::from(u32::MAX)
+    } else {
+        count as u64
+    };
+    cpu.reg_write(RegisterARM64::X0, result)
+        .map_err(unicorn_error)
 }

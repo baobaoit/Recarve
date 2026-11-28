@@ -46,6 +46,13 @@ jobs:
           test "$jq_status" -eq 0
           test ! -s reference/stderr.txt
           printf '42\n' | diff - reference/stdout.txt
+          printf '{"a":[1,2,3]}\n' | "$jq_bin" -c '.a' > reference/jq-field.txt
+          "$jq_bin" -n '2 + 3' > reference/jq-null-input.txt
+          printf '{"name":"Recarve"}\n' | "$jq_bin" -r '.name' > reference/jq-raw.txt
+          jq_status=0
+          "$jq_bin" 'recarve_missing_filter' </dev/null > reference/jq-invalid.out 2> reference/jq-invalid.err || jq_status=$?
+          test "$jq_status" -eq 3
+          printf '%s\n' "$jq_status" > reference/jq-invalid.status
 
       - name: Capture an isolated ARM64 function
         id: step_02_capture_an_isolated_arm64_function
@@ -986,6 +993,10 @@ jobs:
               "jq version": "reference/version.txt",
               "jq filter": "reference/filter.txt",
               "Native jq output": "reference/stdout.txt",
+              "Recarve jq output": "jq-add-output.txt",
+              "Recarve jq exit status": "jq-add-status.txt",
+              "Recarve jq version": "jq-version.txt",
+              "Recarve jq compile-error status": "jq-invalid.status",
               "Native add42 result": "reference/add42-stdout.txt",
               "Native exit42 status": "reference/exit42-status.txt",
               "Recarve add42 result": "x86-stdout.txt",
@@ -1244,5 +1255,35 @@ jobs:
           set -euo pipefail
           target/debug/recarve run reference/environment > environment-output.txt
           cmp reference/environment-output.txt environment-output.txt
+
+      - name: Run the upstream jq Mach-O with Recarve
+        id: step_23_run_the_upstream_jq_mach_o_with_recarve
+        shell: bash
+        run: |
+          set -euo pipefail
+          recarve_jq() { target/debug/recarve run reference/jq-macos-arm64 "$@"; }
+
+          jq_status=0
+          recarve_jq "$(cat reference/filter.txt)" < reference/input.json > jq-add-output.txt 2> jq-add-stderr.txt || jq_status=$?
+          printf '%s\n' "$jq_status" > jq-add-status.txt
+          cmp reference/exit-status.txt jq-add-status.txt
+          cmp reference/stdout.txt jq-add-output.txt
+          cmp reference/stderr.txt jq-add-stderr.txt
+
+          recarve_jq --version > jq-version.txt
+          cmp reference/version.txt jq-version.txt
+          printf '{"a":[1,2,3]}\n' | recarve_jq -c '.a' > jq-field.txt
+          cmp reference/jq-field.txt jq-field.txt
+          recarve_jq -n '2 + 3' > jq-null-input.txt
+          cmp reference/jq-null-input.txt jq-null-input.txt
+          printf '{"name":"Recarve"}\n' | recarve_jq -r '.name' > jq-raw.txt
+          cmp reference/jq-raw.txt jq-raw.txt
+
+          jq_status=0
+          recarve_jq 'recarve_missing_filter' </dev/null > jq-invalid.out 2> jq-invalid.err || jq_status=$?
+          printf '%s\n' "$jq_status" > jq-invalid.status
+          cmp reference/jq-invalid.status jq-invalid.status
+          cmp reference/jq-invalid.out jq-invalid.out
+          cmp reference/jq-invalid.err jq-invalid.err
 
       - *write_summary

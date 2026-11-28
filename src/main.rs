@@ -3,6 +3,7 @@ use std::{env, ffi::OsStr, fs, process::ExitCode};
 mod environment;
 mod errno;
 mod executable;
+mod format;
 mod heap;
 mod inspect;
 mod libsystem;
@@ -12,6 +13,7 @@ mod memory;
 mod number;
 mod path;
 mod process;
+mod threads;
 
 use object::{Architecture, BinaryFormat, Object, ObjectKind, ObjectSection};
 use unicorn_engine::{

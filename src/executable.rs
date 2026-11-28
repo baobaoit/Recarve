@@ -6,7 +6,7 @@ use object::{
 };
 use unicorn_engine::{
     RegisterARM64, Unicorn,
-    unicorn_const::{Arch, Mode, Prot},
+    unicorn_const::{Arch, HookType, Mode, Prot},
 };
 
 use crate::{
@@ -21,7 +21,7 @@ pub(crate) const STACK_ADDRESS: u64 = 0x7fff_0000_0000;
 pub(crate) const STACK_SIZE: u64 = 64 * 1024;
 const RETURN_ADDRESS: u64 = STACK_ADDRESS - PAGE_SIZE;
 const MAX_IMAGE_SIZE: u64 = 256 * 1024 * 1024;
-const INSTRUCTION_LIMIT: usize = 100_000;
+const INSTRUCTION_LIMIT: usize = 20_000_000;
 
 pub fn run(bytes: &[u8], args: &[OsString]) -> Result<u8, MachOError> {
     let (image, _) = arm64_image(bytes)?;
@@ -95,7 +95,9 @@ pub fn run(bytes: &[u8], args: &[OsString]) -> Result<u8, MachOError> {
         let NameOrOrdinal::Name(name) = import.name() else {
             return Err("ordinal-only imports are not supported by run".into());
         };
-        if libsystem::symbol_address(name).is_none() || import.library() != LIBSYSTEM_PATH {
+        if import.library() != LIBSYSTEM_PATH
+            || (chained_fixups.is_none() && libsystem::symbol_address(name).is_none())
+        {
             return Err(format!(
                 "unsupported import {} from {}",
                 String::from_utf8_lossy(name),
@@ -300,7 +302,9 @@ fn apply_chained_fixups(
     bytes: &[u8],
 ) -> Result<(), MachOError> {
     let imports = fixups.imports(endian)?.collect::<Result<Vec<_>, _>>()?;
+    const MISSING_BASE: u64 = 0x7000_0000_0000;
     let mut bridge_installed = false;
+    let mut unresolved = Vec::new();
     for chain in fixups.segments(endian)? {
         let chain = chain?;
         let header = chain.header();
@@ -335,8 +339,7 @@ fn apply_chained_fixups(
                     let import = imports
                         .get(bind.ordinal as usize)
                         .ok_or("invalid chained import ordinal")?;
-                    if import.weak_import
-                        || import.addend != 0
+                    if import.addend != 0
                         || !import
                             .dylib
                             .index()
@@ -352,18 +355,41 @@ fn apply_chained_fixups(
                         libsystem::install(cpu)?;
                         bridge_installed = true;
                     }
-                    libsystem::symbol_address(import.name).ok_or_else(|| {
-                        format!(
-                            "unsupported chained symbol {}",
-                            String::from_utf8_lossy(import.name)
-                        )
-                    })?
+                    if let Some(address) = libsystem::symbol_address(import.name) {
+                        address
+                    } else if import.weak_import {
+                        0
+                    } else {
+                        let slot = MISSING_BASE + unresolved.len() as u64 * 16;
+                        unresolved.push(String::from_utf8_lossy(import.name).into_owned());
+                        slot
+                    }
                 }
                 _ => return Err("unsupported chained fixup".into()),
             };
             cpu.mem_write(address + offset, &pointer.to_le_bytes())
                 .map_err(unicorn_error)?;
         }
+    }
+    if !unresolved.is_empty() {
+        let size = (unresolved.len() as u64 * 16).next_multiple_of(PAGE_SIZE);
+        cpu.mem_map(MISSING_BASE, size, Prot::NONE)
+            .map_err(unicorn_error)?;
+        cpu.add_mem_hook(
+            HookType::MEM_PROT,
+            MISSING_BASE,
+            MISSING_BASE + size - 1,
+            move |cpu, access, address, _, _| {
+                let pc = cpu.reg_read(RegisterARM64::PC).unwrap_or(0);
+                if let Some(name) = unresolved.get(((address - MISSING_BASE) / 16) as usize) {
+                    cpu.get_data_mut().bridge_error = Some(format!(
+                        "unsupported import {name}: {access:?} at guest PC {pc:#x}"
+                    ));
+                }
+                false
+            },
+        )
+        .map_err(unicorn_error)?;
     }
     Ok(())
 }
