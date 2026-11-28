@@ -9,6 +9,7 @@ cargo run -- inspect ./jq-macos-arm64
 
 The report includes segment addresses and permissions, `LC_MAIN`, the dynamic
 loader, linked libraries, and dynamic fixup metadata when present.
+Add `--imports` after `inspect` to list imported symbols and their libraries.
 
 Run a minimal ARM64 Mach-O executable with a self-contained `LC_MAIN` entry:
 
@@ -17,12 +18,13 @@ cargo run -- run ./exit42
 ```
 
 Recarve maps the executable's segments at their preferred addresses and uses
-the value returned by `LC_MAIN` as the process exit status. It supports an
-empty argument list and a pointer bind to `libSystem`'s `_write` for stdout.
-The workflow compares stdout, the write return value, and exit status with
-native ARM64 fixtures for legacy eager binds and `DYLD_CHAINED_PTR_64_OFFSET`
-binds and rebases. Legacy rebases, weak and lazy binds, other chained pointer
-formats, Darwin syscalls, and guest `errno` remain outside this milestone.
+the value returned by `LC_MAIN` as the process exit status. Arguments after the
+executable are passed through `argc` and `argv`. The environment is empty.
+The `libSystem` bridge supports `_read` on stdin and `_write` on stdout.
+The workflow compares their results with native ARM64 fixtures for legacy
+eager binds and `DYLD_CHAINED_PTR_64_OFFSET` binds and rebases. Legacy rebases,
+weak and lazy binds, other chained pointer formats, Darwin syscalls, and
+guest `errno` remain outside this milestone.
 
 ## ARM64 execution probe
 

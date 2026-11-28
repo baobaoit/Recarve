@@ -1,5 +1,5 @@
 use object::{
-    Object, macho,
+    NameOrOrdinal, Object, macho,
     read::{
         FileKind,
         macho::{FatArch, LoadCommandVariant, MachOFatFile32, MachOFatFile64, MachOFile64},
@@ -110,6 +110,21 @@ pub fn describe(bytes: &[u8]) -> Result<String, MachOError> {
             _ => continue,
         };
         lines.push(line);
+    }
+    Ok(lines.join("\n"))
+}
+
+pub fn imports(bytes: &[u8]) -> Result<String, MachOError> {
+    let (image, _) = arm64_image(bytes)?;
+    let mut lines = Vec::new();
+    for import in image.imports()? {
+        let import = import?;
+        let name = match import.name() {
+            NameOrOrdinal::Name(name) => String::from_utf8_lossy(name).into_owned(),
+            NameOrOrdinal::Ordinal(ordinal) => format!("#{ordinal}"),
+        };
+        let library = String::from_utf8_lossy(import.library());
+        lines.push(format!("{name}\t{library}"));
     }
     Ok(lines.join("\n"))
 }

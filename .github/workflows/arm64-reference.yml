@@ -151,6 +151,41 @@ jobs:
           reference/write-chained > reference/write-chained.txt
           diff -u reference/write-stdout.txt reference/write-chained.txt
 
+      - name: Capture native arguments and stdin
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/echo-input.c" <<'C'
+          #include <unistd.h>
+
+          static ssize_t (*volatile guest_read)(int, void *, size_t) = read;
+          static ssize_t (*volatile guest_write)(int, const void *, size_t) = write;
+
+          int main(int argc, char **argv) {
+              if (argc != 2 || argv[0][0] == '\0' || argv[2] != 0)
+                  return 2;
+              size_t length = 0;
+              while (argv[1][length] != '\0')
+                  ++length;
+              if (guest_write(1, argv[1], length) != (ssize_t)length)
+                  return 3;
+
+              char bytes[8];
+              ssize_t count;
+              while ((count = guest_read(0, bytes, sizeof bytes)) > 0) {
+                  if (guest_write(1, bytes, (size_t)count) != count)
+                      return 4;
+              }
+              return count < 0 ? 5 : 0;
+          }
+          C
+          clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains "$RUNNER_TEMP/echo-input.c" -o reference/echo-input
+          printf 'ARM64\000input\n' > reference/echo-input.bin
+          reference/echo-input 'guest argv: ' < reference/echo-input.bin > reference/echo-output.bin
+          printf 'guest argv: ARM64\000input\n' | cmp - reference/echo-output.bin
+          reference/echo-input 'guest argv: ' < /dev/null > reference/echo-empty.bin
+          printf 'guest argv: ' | cmp - reference/echo-empty.bin
+
       - name: Upload reference results
         if: always()
         uses: actions/upload-artifact@v4
@@ -229,3 +264,16 @@ jobs:
           grep -Fx 'architecture arm64' jq-inspect.txt
           grep -Fx 'kind Executable' jq-inspect.txt
           sed '1,3d' jq-inspect.txt | diff -u jq-otool.txt -
+
+      - name: Compare arguments, stdin, and jq import inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          target/debug/recarve run reference/echo-input 'guest argv: ' < reference/echo-input.bin > echo-output.bin
+          cmp reference/echo-output.bin echo-output.bin
+          target/debug/recarve run reference/echo-input 'guest argv: ' < /dev/null > echo-empty.bin
+          cmp reference/echo-empty.bin echo-empty.bin
+          target/debug/recarve inspect --imports reference/jq-macos-arm64 > jq-imports.txt
+          cut -f1 jq-imports.txt | LC_ALL=C sort -u > jq-inspect-symbols.txt
+          awk 'NF { print $NF }' reference/imports.txt | LC_ALL=C sort -u > jq-nm-symbols.txt
+          diff -u jq-nm-symbols.txt jq-inspect-symbols.txt

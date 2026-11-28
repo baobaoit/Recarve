@@ -29,19 +29,33 @@ fn run() -> Result<ExitCode, String> {
     let mut args = env::args_os().skip(1);
     let Some(path) = args.next() else {
         return Err(concat!(
-            "usage: recarve inspect <mach-o-file>\n",
-            "       recarve run <arm64-mach-o-executable>\n",
+            "usage: recarve inspect [--imports] <mach-o-file>\n",
+            "       recarve run <arm64-mach-o-executable> [arguments...]\n",
             "       recarve <arm64-mach-o-object> <u64-argument>"
         )
         .into());
     };
     if path == "inspect" {
-        let path = args.next().ok_or("usage: recarve inspect <mach-o-file>")?;
+        let first = args
+            .next()
+            .ok_or("usage: recarve inspect [--imports] <mach-o-file>")?;
+        let imports_only = first == "--imports";
+        let path = if imports_only {
+            args.next()
+                .ok_or("inspect --imports expects one Mach-O file")?
+        } else {
+            first
+        };
         if args.next().is_some() {
             return Err("inspect expects one Mach-O file".into());
         }
-        let output =
-            inspect::describe(&read_file(&path)?).map_err(|error| format!("{path:?}: {error}"))?;
+        let bytes = read_file(&path)?;
+        let output = if imports_only {
+            inspect::imports(&bytes)
+        } else {
+            inspect::describe(&bytes)
+        }
+        .map_err(|error| format!("{path:?}: {error}"))?;
         println!("{output}");
         return Ok(ExitCode::SUCCESS);
     }
@@ -49,11 +63,9 @@ fn run() -> Result<ExitCode, String> {
         let path = args
             .next()
             .ok_or("usage: recarve run <arm64-mach-o-executable>")?;
-        if args.next().is_some() {
-            return Err("run expects one Mach-O executable".into());
-        }
-        let status =
-            executable::run(&read_file(&path)?).map_err(|error| format!("{path:?}: {error}"))?;
+        let guest_args: Vec<_> = std::iter::once(path.clone()).chain(args).collect();
+        let status = executable::run(&read_file(&path)?, &guest_args)
+            .map_err(|error| format!("{path:?}: {error}"))?;
         return Ok(ExitCode::from(status));
     }
     let input = args

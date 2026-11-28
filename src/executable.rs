@@ -1,3 +1,5 @@
+use std::ffi::OsString;
+
 use object::{
     Endianness, NameOrOrdinal, Object, ObjectKind, macho,
     read::macho::{DyldChainedFixups, Fixup, LoadCommandVariant, Segment},
@@ -10,7 +12,7 @@ use unicorn_engine::{
 use crate::{
     PAGE_SIZE,
     inspect::{MachOError, arm64_image},
-    libsystem::{self, LIBSYSTEM_PATH, WRITE_ADDRESS},
+    libsystem::{self, LIBSYSTEM_PATH},
     unicorn_error,
 };
 
@@ -20,7 +22,7 @@ const RETURN_ADDRESS: u64 = STACK_ADDRESS - PAGE_SIZE;
 const MAX_IMAGE_SIZE: u64 = 256 * 1024 * 1024;
 const INSTRUCTION_LIMIT: usize = 100_000;
 
-pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
+pub fn run(bytes: &[u8], args: &[OsString]) -> Result<u8, MachOError> {
     let (image, _) = arm64_image(bytes)?;
     let endian = image.endian();
     if image.kind() != ObjectKind::Executable
@@ -92,7 +94,7 @@ pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
         let NameOrOrdinal::Name(name) = import.name() else {
             return Err("ordinal-only imports are not supported by run".into());
         };
-        if name != b"_write" || import.library() != LIBSYSTEM_PATH {
+        if libsystem::symbol_address(name).is_none() || import.library() != LIBSYSTEM_PATH {
             return Err(format!(
                 "unsupported import {} from {}",
                 String::from_utf8_lossy(name),
@@ -102,7 +104,7 @@ pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
         }
         if chained_fixups.is_none() && dyld_info.is_none_or(|info| info.bind_size.get(endian) == 0)
         {
-            return Err("imported _write has no binding information".into());
+            return Err("imported symbol has no binding information".into());
         }
     }
 
@@ -147,8 +149,8 @@ pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
             libsystem::install(&mut cpu)?;
             let mut next = Some(first_bind);
             while let Some(bind) = next {
-                if bind.symbol != b"_write"
-                    || bind.kind != macho::BIND_TYPE_POINTER
+                let target = libsystem::symbol_address(bind.symbol);
+                if bind.kind != macho::BIND_TYPE_POINTER
                     || bind.addend != 0
                     || !bind.dylib.index().is_some_and(|index| index <= dylib_count)
                 {
@@ -170,7 +172,13 @@ pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
                     return Err("bind slot is outside its Mach-O segment".into());
                 }
                 let address = segment.vmaddr.get(endian) + bind.segment_offset;
-                cpu.mem_write(address, &WRITE_ADDRESS.to_le_bytes())
+                let target = target.ok_or_else(|| {
+                    format!(
+                        "unsupported eager symbol {}",
+                        String::from_utf8_lossy(bind.symbol),
+                    )
+                })?;
+                cpu.mem_write(address, &target.to_le_bytes())
                     .map_err(unicorn_error)?;
                 next = binds.next()?;
             }
@@ -192,15 +200,15 @@ pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
         .map_err(unicorn_error)?;
     cpu.mem_map(RETURN_ADDRESS, PAGE_SIZE, Prot::READ | Prot::EXEC)
         .map_err(unicorn_error)?;
-    let sp = STACK_ADDRESS + STACK_SIZE - 32;
-    cpu.reg_write(RegisterARM64::SP, sp)
-        .map_err(unicorn_error)?;
-    // Empty argc, argv, envp and apple vectors for the isolated entry point.
+    let sp = make_initial_stack(&mut cpu, args)?;
+    let argv = sp + 8;
+    let envp = argv + 8 * (args.len() as u64 + 1);
     for (register, value) in [
-        (RegisterARM64::X0, 0),
-        (RegisterARM64::X1, sp + 8),
-        (RegisterARM64::X2, sp + 16),
-        (RegisterARM64::X3, sp + 24),
+        (RegisterARM64::SP, sp),
+        (RegisterARM64::X0, args.len() as u64),
+        (RegisterARM64::X1, argv),
+        (RegisterARM64::X2, envp),
+        (RegisterARM64::X3, envp + 8),
         (RegisterARM64::LR, RETURN_ADDRESS),
     ] {
         cpu.reg_write(register, value).map_err(unicorn_error)?;
@@ -214,6 +222,38 @@ pub fn run(bytes: &[u8]) -> Result<u8, MachOError> {
         return Err("LC_MAIN did not return within the instruction limit".into());
     }
     Ok(cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)? as u8)
+}
+
+fn make_initial_stack(
+    cpu: &mut Unicorn<'_, Option<String>>,
+    args: &[OsString],
+) -> Result<u64, MachOError> {
+    // argc, argv pointers and terminator, empty envp and apple vectors.
+    let table_size = args
+        .len()
+        .checked_add(4)
+        .and_then(|entries| entries.checked_mul(8))
+        .ok_or("guest argument table overflows")?;
+    let size = args
+        .iter()
+        .try_fold(table_size, |size, arg| {
+            size.checked_add(arg.as_encoded_bytes().len())?
+                .checked_add(1)
+        })
+        .filter(|size| *size <= STACK_SIZE as usize / 2)
+        .ok_or("guest argument block exceeds 32 KiB")?;
+    let sp = (STACK_ADDRESS + STACK_SIZE - size as u64) & !15;
+    let mut data = vec![0; table_size];
+    data[..8].copy_from_slice(&(args.len() as u64).to_le_bytes());
+    for (index, arg) in args.iter().enumerate() {
+        let address = sp + data.len() as u64;
+        let slot = 8 * (index + 1);
+        data[slot..slot + 8].copy_from_slice(&address.to_le_bytes());
+        data.extend_from_slice(arg.as_encoded_bytes());
+        data.push(0);
+    }
+    cpu.mem_write(sp, &data).map_err(unicorn_error)?;
+    Ok(sp)
 }
 
 fn apply_chained_fixups(
@@ -261,8 +301,7 @@ fn apply_chained_fixups(
                     let import = imports
                         .get(bind.ordinal as usize)
                         .ok_or("invalid chained import ordinal")?;
-                    if import.name != b"_write"
-                        || import.weak_import
+                    if import.weak_import
                         || import.addend != 0
                         || !import
                             .dylib
@@ -279,7 +318,12 @@ fn apply_chained_fixups(
                         libsystem::install(cpu)?;
                         bridge_installed = true;
                     }
-                    WRITE_ADDRESS
+                    libsystem::symbol_address(import.name).ok_or_else(|| {
+                        format!(
+                            "unsupported chained symbol {}",
+                            String::from_utf8_lossy(import.name)
+                        )
+                    })?
                 }
                 _ => return Err("unsupported chained fixup".into()),
             };
