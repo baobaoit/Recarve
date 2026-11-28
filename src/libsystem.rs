@@ -36,7 +36,10 @@ const FPUTC_ADDRESS: u64 = ERRNO_ADDRESS + 4;
 const FPUTS_ADDRESS: u64 = FPUTC_ADDRESS + 4;
 const FFLUSH_ADDRESS: u64 = FPUTS_ADDRESS + 4;
 const FILENO_ADDRESS: u64 = FFLUSH_ADDRESS + 4;
-pub(crate) const MATH_BASE: u64 = FILENO_ADDRESS + 4;
+const ATEXIT_ADDRESS: u64 = FILENO_ADDRESS + 4;
+const EXIT_ADDRESS: u64 = ATEXIT_ADDRESS + 4;
+const IMMEDIATE_EXIT_ADDRESS: u64 = EXIT_ADDRESS + 4;
+pub(crate) const MATH_BASE: u64 = IMMEDIATE_EXIT_ADDRESS + 4;
 pub(crate) const STDIN_SLOT: u64 = WRITE_ADDRESS - PAGE_SIZE;
 const STDOUT_SLOT: u64 = STDIN_SLOT + 8;
 const STDIN_FILE: u64 = STDOUT_SLOT + 8;
@@ -50,7 +53,8 @@ const MAX_IO: usize = 1024 * 1024;
 #[derive(Default)]
 pub struct RuntimeData {
     pub bridge_error: Option<String>,
-    pub exit_status: Option<u8>,
+    pub termination: Option<process::Termination>,
+    pub exit_callbacks: Vec<u64>,
     pub heap: heap::Heap,
     stdin_eof: bool,
     stdin_error: bool,
@@ -79,6 +83,9 @@ pub fn symbol_address(name: &[u8]) -> Option<u64> {
         b"_fputs" => Some(FPUTS_ADDRESS),
         b"_fflush" => Some(FFLUSH_ADDRESS),
         b"_fileno" => Some(FILENO_ADDRESS),
+        b"_atexit" => Some(ATEXIT_ADDRESS),
+        b"_exit" => Some(EXIT_ADDRESS),
+        b"__exit" | b"__Exit" => Some(IMMEDIATE_EXIT_ADDRESS),
         b"_malloc" => Some(MALLOC_ADDRESS),
         b"_calloc" => Some(CALLOC_ADDRESS),
         b"_realloc" => Some(REALLOC_ADDRESS),
@@ -124,7 +131,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
     cpu.mem_map(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
-    let bridges: [(u64, Bridge); 29] = [
+    let bridges: [(u64, Bridge); 32] = [
         (WRITE_ADDRESS, write_descriptor),
         (READ_ADDRESS, read_descriptor),
         (GETC_ADDRESS, getc),
@@ -136,6 +143,9 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         (FPUTS_ADDRESS, fputs),
         (FFLUSH_ADDRESS, fflush),
         (FILENO_ADDRESS, fileno),
+        (ATEXIT_ADDRESS, process::atexit),
+        (EXIT_ADDRESS, process::exit),
+        (IMMEDIATE_EXIT_ADDRESS, process::immediate_exit),
         (MALLOC_ADDRESS, heap::malloc),
         (CALLOC_ADDRESS, heap::calloc),
         (REALLOC_ADDRESS, heap::realloc),

@@ -13,6 +13,7 @@ use crate::{
     PAGE_SIZE,
     inspect::{MachOError, arm64_image},
     libsystem::{self, LIBSYSTEM_PATH, RuntimeData},
+    process::{EXIT_CALLBACK_LIMIT, Termination},
     unicorn_error,
 };
 
@@ -209,22 +210,52 @@ pub fn run(bytes: &[u8], args: &[OsString]) -> Result<u8, MachOError> {
         (RegisterARM64::X1, argv),
         (RegisterARM64::X2, envp),
         (RegisterARM64::X3, envp + 8),
-        (RegisterARM64::LR, RETURN_ADDRESS),
     ] {
         cpu.reg_write(register, value).map_err(unicorn_error)?;
     }
+    let status = match call_guest(&mut cpu, pc, "LC_MAIN")? {
+        Some(Termination::Immediate(status)) => return Ok(status),
+        Some(Termination::Normal(status)) => status,
+        None => cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)? as u8,
+    };
+    for _ in 0..EXIT_CALLBACK_LIMIT {
+        let Some(callback) = cpu.get_data_mut().exit_callbacks.pop() else {
+            return Ok(status);
+        };
+        match call_guest(&mut cpu, callback, "atexit callback")? {
+            Some(Termination::Immediate(status)) => return Ok(status),
+            Some(Termination::Normal(_)) => {
+                return Err("exit called from an atexit callback".into());
+            }
+            None => {}
+        }
+    }
+    if cpu.get_data().exit_callbacks.is_empty() {
+        Ok(status)
+    } else {
+        Err("atexit callback execution limit exceeded".into())
+    }
+}
+
+fn call_guest(
+    cpu: &mut Unicorn<'_, RuntimeData>,
+    pc: u64,
+    context: &str,
+) -> Result<Option<Termination>, MachOError> {
+    cpu.reg_write(RegisterARM64::LR, RETURN_ADDRESS)
+        .map_err(unicorn_error)?;
     let outcome = cpu.emu_start(pc, RETURN_ADDRESS, 0, INSTRUCTION_LIMIT);
     if let Some(error) = cpu.get_data_mut().bridge_error.take() {
         return Err(error.into());
     }
     outcome.map_err(unicorn_error)?;
-    if let Some(status) = cpu.get_data().exit_status {
-        return Ok(status);
+    if let Some(termination) = cpu.get_data_mut().termination.take() {
+        return Ok(Some(termination));
     }
     if cpu.reg_read(RegisterARM64::PC).map_err(unicorn_error)? != RETURN_ADDRESS {
-        return Err("LC_MAIN did not return within the instruction limit".into());
+        return Err(format!("{context} did not return within the instruction limit").into());
     }
-    Ok(cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)? as u8)
+    Ok(None)
 }
 
 fn make_initial_stack(

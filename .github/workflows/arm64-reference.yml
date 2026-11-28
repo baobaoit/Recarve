@@ -646,6 +646,63 @@ jobs:
           printf 'out\n' | cmp - reference/standard-out.bin
           printf 'err:\377\000!\n' | cmp - reference/standard-err.bin
 
+      - name: Capture native atexit callback order and statuses
+        shell: bash
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          cat > "$RUNNER_TEMP/exit-callbacks.c" <<'C'
+          #include <stdlib.h>
+          #include <unistd.h>
+
+          static int (*volatile guest_atexit)(void (*)(void)) = atexit;
+          static void (*volatile guest_exit)(int) = exit;
+          static void (*volatile guest_immediate_exit)(int) = _exit;
+          static void (*volatile guest_abort)(void) = abort;
+          static ssize_t (*volatile guest_write)(int, const void *, size_t) = write;
+
+          static int state;
+
+          static void first(void) {
+              if (state != 42)
+                  guest_immediate_exit(10);
+              guest_write(1, "first\n", 6);
+          }
+
+          static void second(void) {
+              state = 42;
+              guest_write(1, "second\n", 7);
+          }
+
+          int main(int argc, char **argv) {
+              if (argc != 2 || guest_atexit(first) != 0 || guest_atexit(second) != 0)
+                  return 2;
+              if (guest_write(1, "main\n", 5) != 5)
+                  return 3;
+              switch (argv[1][0]) {
+                  case 'r': return 37;
+                  case 'e': guest_exit(41); break;
+                  case 'i': guest_immediate_exit(52); break;
+                  case 'a': guest_abort(); break;
+              }
+              return 4;
+          }
+          C
+          clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains "$RUNNER_TEMP/exit-callbacks.c" -o reference/exit-callbacks
+          for scenario in return exit immediate abort; do
+            status=0
+            reference/exit-callbacks "$scenario" > "reference/callback-$scenario.out" 2> "reference/callback-$scenario.err" || status=$?
+            printf '%s\n' "$status" > "reference/callback-$scenario.status"
+          done
+          printf '37\n' | cmp - reference/callback-return.status
+          printf '41\n' | cmp - reference/callback-exit.status
+          printf '52\n' | cmp - reference/callback-immediate.status
+          printf '134\n' | cmp - reference/callback-abort.status
+          printf 'main\nsecond\nfirst\n' | cmp - reference/callback-return.out
+          cmp reference/callback-return.out reference/callback-exit.out
+          printf 'main\n' | cmp - reference/callback-immediate.out
+          cmp reference/callback-immediate.out reference/callback-abort.out
+
       - name: Upload reference results
         if: always()
         uses: actions/upload-artifact@v4
@@ -818,3 +875,14 @@ jobs:
           target/debug/recarve run reference/standard-output > standard-out.bin 2> standard-err.bin
           cmp reference/standard-out.bin standard-out.bin
           cmp reference/standard-err.bin standard-err.bin
+
+      - name: Compare atexit callback order and statuses
+        shell: bash
+        run: |
+          set -euo pipefail
+          for scenario in return exit immediate abort; do
+            status=0
+            target/debug/recarve run reference/exit-callbacks "$scenario" > callback-output.txt || status=$?
+            printf '%s\n' "$status" | diff -u "reference/callback-$scenario.status" -
+            cmp "reference/callback-$scenario.out" callback-output.txt
+          done

@@ -35,6 +35,8 @@ environment.
 The runtime provides a per-execution stack guard, checks stack probes against
 the guest stack mapping, and reports guest assertions or stack check failures
 on stderr. Guest aborts produce exit status 134.
+Guest `atexit` callbacks run in reverse registration order after a return from
+`LC_MAIN` or a call to `exit`. Guest `_exit`, `_Exit`, and `abort` skip them.
 The guest has one writable Darwin `errno` cell. Supported descriptor I/O,
 stdio host errors, allocation failures, and invalid locale categories set
 Darwin error numbers. Successful operations leave the cell unchanged.

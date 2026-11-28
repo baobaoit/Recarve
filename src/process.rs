@@ -15,6 +15,12 @@ use crate::{
 
 pub const STACK_GUARD_ADDRESS: u64 = STDIN_SLOT + 32;
 const ABORT_EXIT_STATUS: u8 = 134;
+pub(crate) const EXIT_CALLBACK_LIMIT: usize = 256;
+
+pub enum Termination {
+    Normal(u8),
+    Immediate(u8),
+}
 
 pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let mut guard = [0; 8];
@@ -65,7 +71,33 @@ pub fn stack_fail(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 }
 
 pub fn abort(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
-    cpu.get_data_mut().exit_status = Some(ABORT_EXIT_STATUS);
+    terminate(cpu, Termination::Immediate(ABORT_EXIT_STATUS))
+}
+
+pub fn atexit(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let callback = cpu.reg_read(X0).map_err(unicorn_error)?;
+    let callbacks = &mut cpu.get_data_mut().exit_callbacks;
+    let status = if callback == 0 || callbacks.len() >= EXIT_CALLBACK_LIMIT {
+        u64::from(u32::MAX)
+    } else {
+        callbacks.push(callback);
+        0
+    };
+    cpu.reg_write(X0, status).map_err(unicorn_error)
+}
+
+pub fn exit(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let status = cpu.reg_read(X0).map_err(unicorn_error)? as u8;
+    terminate(cpu, Termination::Normal(status))
+}
+
+pub fn immediate_exit(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let status = cpu.reg_read(X0).map_err(unicorn_error)? as u8;
+    terminate(cpu, Termination::Immediate(status))
+}
+
+fn terminate(cpu: &mut Unicorn<'_, RuntimeData>, termination: Termination) -> Result<(), String> {
+    cpu.get_data_mut().termination = Some(termination);
     cpu.emu_stop().map_err(unicorn_error)
 }
 
