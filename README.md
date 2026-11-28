@@ -20,9 +20,10 @@ cargo run -- run ./exit42
 Recarve maps the executable's segments at their preferred addresses and uses
 the value returned by `LC_MAIN` as the process exit status. Arguments after the
 executable are passed through `argc` and `argv`. The environment is empty.
-The `libSystem` bridge supports `_read`, `getc` and `fread` on stdin, and
-`_write` and `fwrite` on stdout. Guest `FILE *` values are opaque stream handles
-with status queries through `feof` and `ferror`.
+The `libSystem` bridge supports `_read`, `getc` and `fread` on stdin. It
+forwards `_write`, `fwrite`, `fputs`, and `fputc` to stdout or stderr
+and supports `fflush` for output streams. Guest `FILE *` values are opaque
+stream handles with queries through `fileno`, `feof`, and `ferror`.
 The guest heap supports `malloc`, `calloc`, `realloc`, and `free` within a
 64 MiB address range, using page-sized mappings.
 Memory bridges include `memcpy`, `memmove`, `memset`, `memcmp`, `bzero`,
