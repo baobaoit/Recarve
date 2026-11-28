@@ -742,6 +742,44 @@ jobs:
           clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains "$RUNNER_TEMP/integer.c" -o reference/integer
           reference/integer
 
+      - name: Capture native clearerr behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/clearerr.c" <<'C'
+          #include <errno.h>
+          #include <stdio.h>
+
+          static void (*volatile guest_clearerr)(FILE *) = (clearerr);
+          static int (*volatile guest_getc)(FILE *) = (getc);
+          static int (*volatile guest_feof)(FILE *) = (feof);
+          static int (*volatile guest_ferror)(FILE *) = (ferror);
+          static int (*volatile guest_fputc)(int, FILE *) = (fputc);
+
+          int main(int argc, char **argv) {
+              int expect_error = argc > 1;
+              if (guest_getc(stdin) != EOF || !!guest_ferror(stdin) != expect_error ||
+                  !!guest_feof(stdin) == expect_error)
+                  return 2;
+              if (guest_fputc('x', stderr) != EOF || !guest_ferror(stderr))
+                  return 3;
+              errno = 123;
+              guest_clearerr(stdin);
+              if (guest_ferror(stdin) || guest_feof(stdin) || !guest_ferror(stderr) || errno != 123)
+                  return 4;
+              guest_clearerr(stderr);
+              if (guest_ferror(stderr) || errno != 123)
+                  return 5;
+              if (guest_getc(stdin) != EOF || !!guest_ferror(stdin) != expect_error ||
+                  !!guest_feof(stdin) == expect_error)
+                  return 6;
+              return 0;
+          }
+          C
+          clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains "$RUNNER_TEMP/clearerr.c" -o reference/clearerr
+          reference/clearerr < /dev/null 2< /dev/null
+          reference/clearerr directory < . 2< /dev/null
+
       - name: Upload reference results
         if: always()
         uses: actions/upload-artifact@v4
@@ -929,3 +967,10 @@ jobs:
       - name: Compare Darwin integer parsing
         shell: bash
         run: target/debug/recarve run reference/integer
+
+      - name: Compare clearerr behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          target/debug/recarve run reference/clearerr < /dev/null 2< /dev/null
+          target/debug/recarve run reference/clearerr directory < . 2< /dev/null

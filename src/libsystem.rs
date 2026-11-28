@@ -41,7 +41,8 @@ const EXIT_ADDRESS: u64 = ATEXIT_ADDRESS + 4;
 const IMMEDIATE_EXIT_ADDRESS: u64 = EXIT_ADDRESS + 4;
 const ATOI_ADDRESS: u64 = IMMEDIATE_EXIT_ADDRESS + 4;
 const STRTOL_ADDRESS: u64 = ATOI_ADDRESS + 4;
-pub(crate) const MATH_BASE: u64 = STRTOL_ADDRESS + 4;
+const CLEARERR_ADDRESS: u64 = STRTOL_ADDRESS + 4;
+pub(crate) const MATH_BASE: u64 = CLEARERR_ADDRESS + 4;
 pub(crate) const STDIN_SLOT: u64 = WRITE_ADDRESS - PAGE_SIZE;
 const STDOUT_SLOT: u64 = STDIN_SLOT + 8;
 const STDIN_FILE: u64 = STDOUT_SLOT + 8;
@@ -81,6 +82,7 @@ pub fn symbol_address(name: &[u8]) -> Option<u64> {
         b"_fread" => Some(FREAD_ADDRESS),
         b"_feof" => Some(FEOF_ADDRESS),
         b"_ferror" => Some(FERROR_ADDRESS),
+        b"_clearerr" => Some(CLEARERR_ADDRESS),
         b"_fputc" => Some(FPUTC_ADDRESS),
         b"_fputs" => Some(FPUTS_ADDRESS),
         b"_fflush" => Some(FFLUSH_ADDRESS),
@@ -135,7 +137,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
     cpu.mem_map(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
-    let bridges: [(u64, Bridge); 34] = [
+    let bridges: [(u64, Bridge); 35] = [
         (WRITE_ADDRESS, write_descriptor),
         (READ_ADDRESS, read_descriptor),
         (GETC_ADDRESS, getc),
@@ -143,6 +145,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         (FREAD_ADDRESS, fread),
         (FEOF_ADDRESS, feof),
         (FERROR_ADDRESS, ferror),
+        (CLEARERR_ADDRESS, clearerr),
         (FPUTC_ADDRESS, fputc),
         (FPUTS_ADDRESS, fputs),
         (FFLUSH_ADDRESS, fflush),
@@ -287,6 +290,21 @@ fn ferror(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     };
     cpu.reg_write(RegisterARM64::X0, u64::from(error))
         .map_err(unicorn_error)
+}
+
+fn clearerr(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let stream = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)?;
+    let state = cpu.get_data_mut();
+    match stream {
+        STDIN_FILE => {
+            state.stdin_eof = false;
+            state.stdin_error = false;
+        }
+        STDOUT_FILE => state.stdout_error = false,
+        STDERR_FILE => state.stderr_error = false,
+        _ => return Err("_clearerr expects a standard stream".into()),
+    }
+    Ok(())
 }
 
 fn fwrite(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
