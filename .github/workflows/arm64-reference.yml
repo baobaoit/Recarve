@@ -416,9 +416,15 @@ jobs:
               if (guest_mask(-1, 0xffffffffUL) || guest_mask(256, 0xffffffffUL) ||
                   guest_mask('9', 0x400UL) != 0x400)
                   return 4;
-              if (guest_write(1, &_DefaultRuneLocale, sizeof(_DefaultRuneLocale)) !=
-                  sizeof(_DefaultRuneLocale))
-                  return 5;
+              const unsigned char *data = (const unsigned char *)&_DefaultRuneLocale;
+              size_t offset = 0;
+              while (offset < sizeof(_DefaultRuneLocale)) {
+                  ssize_t written =
+                      guest_write(1, data + offset, sizeof(_DefaultRuneLocale) - offset);
+                  if (written <= 0)
+                      return 5;
+                  offset += (size_t)written;
+              }
               return 0;
           }
           C
