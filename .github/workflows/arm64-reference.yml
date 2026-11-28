@@ -186,6 +186,37 @@ jobs:
           reference/echo-input 'guest argv: ' < /dev/null > reference/echo-empty.bin
           printf 'guest argv: ' | cmp - reference/echo-empty.bin
 
+      - name: Capture native stdio behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/stdio.c" <<'C'
+          #include <stdio.h>
+
+          static int (*volatile guest_getc)(FILE *) = (getc);
+          static size_t (*volatile guest_fwrite)(const void *, size_t, size_t, FILE *) = fwrite;
+
+          int main(void) {
+              int byte;
+              while ((byte = guest_getc(stdin)) != EOF) {
+                  unsigned char buffer[4];
+                  buffer[0] = (unsigned char)byte;
+                  buffer[1] = 0;
+                  buffer[2] = 255;
+                  buffer[3] = '\n';
+                  if (guest_fwrite(buffer, 2, 2, stdout) != 2)
+                      return 3;
+              }
+              return 0;
+          }
+          C
+          clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains "$RUNNER_TEMP/stdio.c" -o reference/stdio
+          printf '\377\000' > reference/stdio-input.bin
+          reference/stdio < reference/stdio-input.bin > reference/stdio-output.bin
+          printf '\377\000\377\n\000\000\377\n' | cmp - reference/stdio-output.bin
+          reference/stdio < /dev/null > reference/stdio-empty.bin
+          test ! -s reference/stdio-empty.bin
+
       - name: Upload reference results
         if: always()
         uses: actions/upload-artifact@v4
@@ -277,3 +308,12 @@ jobs:
           cut -f1 jq-imports.txt | LC_ALL=C sort -u > jq-inspect-symbols.txt
           awk 'NF { print $NF }' reference/imports.txt | LC_ALL=C sort -u > jq-nm-symbols.txt
           diff -u jq-nm-symbols.txt jq-inspect-symbols.txt
+
+      - name: Compare stdio, binary bytes, and EOF
+        shell: bash
+        run: |
+          set -euo pipefail
+          target/debug/recarve run reference/stdio < reference/stdio-input.bin > stdio-output.bin
+          cmp reference/stdio-output.bin stdio-output.bin
+          target/debug/recarve run reference/stdio < /dev/null > stdio-empty.bin
+          cmp reference/stdio-empty.bin stdio-empty.bin

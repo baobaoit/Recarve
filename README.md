@@ -20,7 +20,8 @@ cargo run -- run ./exit42
 Recarve maps the executable's segments at their preferred addresses and uses
 the value returned by `LC_MAIN` as the process exit status. Arguments after the
 executable are passed through `argc` and `argv`. The environment is empty.
-The `libSystem` bridge supports `_read` on stdin and `_write` on stdout.
+The `libSystem` bridge supports `_read` and `getc` on stdin, and `_write`
+and `fwrite` on stdout. Guest `FILE *` values are opaque stream handles.
 The workflow compares their results with native ARM64 fixtures for legacy
 eager binds and `DYLD_CHAINED_PTR_64_OFFSET` binds and rebases. Legacy rebases,
 weak and lazy binds, other chained pointer formats, Darwin syscalls, and
