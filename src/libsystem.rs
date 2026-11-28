@@ -44,7 +44,10 @@ const STRTOL_ADDRESS: u64 = ATOI_ADDRESS + 4;
 const CLEARERR_ADDRESS: u64 = STRTOL_ADDRESS + 4;
 const CLOSE_ADDRESS: u64 = CLEARERR_ADDRESS + 4;
 const DIRNAME_ADDRESS: u64 = CLOSE_ADDRESS + 4;
-pub(crate) const MATH_BASE: u64 = DIRNAME_ADDRESS + 4;
+const GETENV_ADDRESS: u64 = DIRNAME_ADDRESS + 4;
+const SETENV_ADDRESS: u64 = GETENV_ADDRESS + 4;
+const UNSETENV_ADDRESS: u64 = SETENV_ADDRESS + 4;
+pub(crate) const MATH_BASE: u64 = UNSETENV_ADDRESS + 4;
 pub(crate) const STDIN_SLOT: u64 = WRITE_ADDRESS - PAGE_SIZE;
 const STDOUT_SLOT: u64 = STDIN_SLOT + 8;
 const STDIN_FILE: u64 = STDOUT_SLOT + 8;
@@ -61,6 +64,7 @@ pub struct RuntimeData {
     pub termination: Option<process::Termination>,
     pub exit_callbacks: Vec<u64>,
     pub heap: heap::Heap,
+    pub environment: crate::environment::Environment,
     stdin_eof: bool,
     stdin_error: bool,
     stdout_error: bool,
@@ -120,6 +124,10 @@ pub fn symbol_address(name: &[u8]) -> Option<u64> {
         b"_atoi" => Some(ATOI_ADDRESS),
         b"_strtol" => Some(STRTOL_ADDRESS),
         b"_dirname" => Some(DIRNAME_ADDRESS),
+        b"_environ" => Some(crate::environment::ENVIRON_ADDRESS),
+        b"_getenv" => Some(GETENV_ADDRESS),
+        b"_setenv" => Some(SETENV_ADDRESS),
+        b"_unsetenv" => Some(UNSETENV_ADDRESS),
         _ => math::symbol_address(name),
     }
 }
@@ -138,12 +146,13 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     process::install(cpu)?;
     errno::install(cpu)?;
     crate::path::install(cpu)?;
+    crate::environment::install(cpu)?;
     cpu.mem_protect(STDIN_SLOT, PAGE_SIZE, Prot::READ)
         .map_err(unicorn_error)?;
 
     cpu.mem_map(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
-    let bridges: [(u64, Bridge); 37] = [
+    let bridges: [(u64, Bridge); 40] = [
         (WRITE_ADDRESS, write_descriptor),
         (READ_ADDRESS, read_descriptor),
         (GETC_ADDRESS, getc),
@@ -154,6 +163,9 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         (CLEARERR_ADDRESS, clearerr),
         (CLOSE_ADDRESS, close_descriptor),
         (DIRNAME_ADDRESS, crate::path::dirname),
+        (GETENV_ADDRESS, crate::environment::getenv),
+        (SETENV_ADDRESS, crate::environment::setenv),
+        (UNSETENV_ADDRESS, crate::environment::unsetenv),
         (FPUTC_ADDRESS, fputc),
         (FPUTS_ADDRESS, fputs),
         (FFLUSH_ADDRESS, fflush),

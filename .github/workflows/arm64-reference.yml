@@ -886,8 +886,63 @@ jobs:
           reference/dirname > reference/dirname-output.txt
           printf 'dirname ok\n' | cmp - reference/dirname-output.txt
 
+      - name: Capture native environment behavior
+        id: step_20_capture_native_environment_behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/environment.c" <<'C'
+          #include <errno.h>
+          #include <stdlib.h>
+          #include <unistd.h>
+
+          extern char **environ;
+          static char *(*volatile guest_getenv)(const char *) = getenv;
+          static int (*volatile guest_setenv)(const char *, const char *, int) = setenv;
+          static int (*volatile guest_unsetenv)(const char *) = unsetenv;
+          static ssize_t (*volatile guest_write)(int, const void *, size_t) = write;
+
+          static int same(const char *actual, const char *expected) {
+              if (!actual)
+                  return 0;
+              while (*actual == *expected && *actual) {
+                  ++actual;
+                  ++expected;
+              }
+              return *actual == *expected;
+          }
+
+          int main(void) {
+              if (!environ || environ[0] || guest_getenv("PATH"))
+                  return 2;
+              errno = 123;
+              if (guest_setenv("FIRST", "caf\303\251", 1) ||
+                  !same(guest_getenv("FIRST"), "caf\303\251") ||
+                  !same(environ[0], "FIRST=caf\303\251") || environ[1] || errno != 123)
+                  return 3;
+              if (guest_setenv("FIRST", "ignored", 0) || !same(guest_getenv("FIRST"), "caf\303\251") ||
+                  guest_setenv("SECOND", "", 1) || !same(guest_getenv("SECOND"), "") ||
+                  guest_setenv("FIRST", "changed", 1) || !same(guest_getenv("FIRST"), "changed"))
+                  return 4;
+              if (guest_unsetenv("FIRST") || guest_getenv("FIRST") ||
+                  !same(environ[0], "SECOND=") || environ[1] || guest_unsetenv("MISSING") ||
+                  guest_unsetenv("SECOND") || environ[0])
+                  return 5;
+              errno = 0;
+              if (guest_setenv("", "bad", 1) != -1 || errno != EINVAL)
+                  return 6;
+              errno = 0;
+              if (guest_unsetenv("") != -1 || errno != EINVAL)
+                  return 7;
+              return guest_write(1, "environment ok\n", 15) == 15 ? 0 : 8;
+          }
+          C
+          clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains "$RUNNER_TEMP/environment.c" -o reference/environment
+          env -i reference/environment > reference/environment-output.txt
+          printf 'environment ok\n' | cmp - reference/environment-output.txt
+
       - name: Upload reference results
-        id: step_20_upload_reference_results
+        id: step_21_upload_reference_results
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -901,7 +956,7 @@ jobs:
         env:
           STEP_RESULTS: ${{ toJSON(steps) }}
           JOB_STATUS: ${{ job.status }}
-          REFERENCE_ARTIFACT: ${{ steps.step_20_upload_reference_results.outputs.artifact-url }}
+          REFERENCE_ARTIFACT: ${{ steps.step_21_upload_reference_results.outputs.artifact-url }}
         run: |
           python3 - <<'PY'
           import html
@@ -936,6 +991,8 @@ jobs:
               "Recarve add42 result": "x86-stdout.txt",
               "Recarve exit42 status": "x86-exit-status.txt",
               "Recarve dirname output": "dirname-output.txt",
+              "Native environment output": "reference/environment-output.txt",
+              "Recarve environment output": "environment-output.txt",
           }
           values = []
           for label, filename in samples.items():
@@ -1179,5 +1236,13 @@ jobs:
           set -euo pipefail
           target/debug/recarve run reference/dirname > dirname-output.txt
           cmp reference/dirname-output.txt dirname-output.txt
+
+      - name: Compare Darwin environment behavior
+        id: step_22_compare_darwin_environment_behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          target/debug/recarve run reference/environment > environment-output.txt
+          cmp reference/environment-output.txt environment-output.txt
 
       - *write_summary
