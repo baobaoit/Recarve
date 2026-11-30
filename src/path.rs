@@ -108,13 +108,84 @@ pub(crate) fn read_path(
     }
     #[cfg(not(unix))]
     {
-        String::from_utf8(bytes)
-            .map(Into::into)
-            .map_err(|error| error.to_string())
+        let path = String::from_utf8(bytes).map_err(|error| error.to_string())?;
+        #[cfg(windows)]
+        let path = windows_host_path(&path, std::env::var("RECARVE_MSYS_TMPDIR").ok().as_deref())
+            .unwrap_or(path);
+        Ok(path.into())
     }
+}
+
+#[cfg(any(windows, test))]
+fn windows_host_path(path: &str, msys_tmpdir: Option<&str>) -> Option<String> {
+    if path == "/dev/null" {
+        return Some("NUL".into());
+    }
+
+    if path == "/tmp" || path.starts_with("/tmp/") {
+        let root = msys_tmpdir?;
+        let suffix = path.strip_prefix("/tmp")?.trim_start_matches('/');
+        let mut host_path = root.replace('/', "\\");
+        if !suffix.is_empty() {
+            host_path = host_path.trim_end_matches(['\\', '/']).to_owned();
+            host_path.push('\\');
+            host_path.push_str(&suffix.replace('/', "\\"));
+        }
+        return Some(host_path);
+    }
+
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && (bytes.len() == 2 || bytes[2] == b'/')
+    {
+        let drive = (bytes[1] as char).to_ascii_uppercase();
+        let suffix = path.get(2..).unwrap_or_default().replace('/', "\\");
+        return Some(if suffix.is_empty() {
+            format!("{drive}:\\")
+        } else {
+            format!("{drive}:{suffix}")
+        });
+    }
+
+    None
 }
 
 fn null_with_error(cpu: &mut Unicorn<'_, RuntimeData>, number: i32) -> Result<(), String> {
     errno::set(cpu, number)?;
     cpu.reg_write(X0, 0).map_err(unicorn_error)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn maps_msys_drive_paths_to_windows_paths() {
+        assert_eq!(
+            super::windows_host_path("/d/a/Recarve/file.json", None).as_deref(),
+            Some("D:\\a\\Recarve\\file.json")
+        );
+        assert_eq!(
+            super::windows_host_path("/c/Users/runneradmin", None).as_deref(),
+            Some("C:\\Users\\runneradmin")
+        );
+        assert_eq!(
+            super::windows_host_path("/d", None).as_deref(),
+            Some("D:\\")
+        );
+    }
+
+    #[test]
+    fn maps_msys_runtime_paths() {
+        assert_eq!(
+            super::windows_host_path("/tmp/jq/input", Some("C:\\Temp")).as_deref(),
+            Some("C:\\Temp\\jq\\input")
+        );
+        assert_eq!(
+            super::windows_host_path("/dev/null", None).as_deref(),
+            Some("NUL")
+        );
+        assert!(super::windows_host_path("relative/file.json", None).is_none());
+        assert!(super::windows_host_path("/dev/console", None).is_none());
+    }
 }

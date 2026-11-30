@@ -5,7 +5,7 @@ import hashlib
 import json
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import platform
 import signal
 import subprocess
@@ -67,6 +67,16 @@ def run(command, cwd, env, stdin, report, name, timeout):
     return result
 
 
+def windows_path_to_msys(path: str | Path) -> str:
+    """Convert a Windows drive path to Git Bash's /<drive>/... form."""
+    windows_path = PureWindowsPath(path)
+    drive = windows_path.drive
+    if len(drive) != 2 or drive[1] != ":":
+        raise ValueError(f"expected an absolute Windows drive path, got {path!s}")
+    suffix = str(windows_path)[len(drive):].replace("\\", "/")
+    return f"/{drive[0].lower()}{suffix}"
+
+
 def collect(args):
     root = args.source.resolve()
     report = args.report.resolve()
@@ -95,6 +105,7 @@ def collect(args):
 if [ -n "$RECARVE_JQ" ]; then
     if command -v cygpath >/dev/null 2>&1; then
         RECARVE_JQ=$(cygpath -u "$RECARVE_JQ")
+        export RECARVE_MSYS_TMPDIR=$(cygpath -aw /tmp)
     fi
     export MSYS2_ARG_CONV_EXCL='*'
     exec "$RECARVE_JQ" run "$JQ_MACHO" "$@"
@@ -116,6 +127,12 @@ exec "$JQ_MACHO" "$@"
         )
         write_results(report, results)
     for name, (options, stdin) in CASES.items():
+        if name == "json-file":
+            json_file = root / "tests/modules/data.json"
+            if os.name == "nt" and args.recarve:
+                options = ["-c", ".", windows_path_to_msys(json_file.resolve())]
+            else:
+                options = ["-c", ".", str(json_file.resolve())]
         command = [str(args.recarve.resolve()), "run", str(binary)] if args.recarve else [str(binary)]
         results["results"][name] = run(
             command + options, root, env, stdin, report, name, min(args.suite_timeout, 60),

@@ -49,6 +49,14 @@ class SummarizeTests(unittest.TestCase):
         self.write_report(self.baseline, "Darwin arm64")
         self.write_report(self.target, "Linux x86_64")
 
+    def test_windows_path_to_msys(self) -> None:
+        self.assertEqual(
+            jq_compat.windows_path_to_msys(r"D:\a\Recarve\tests\data.json"),
+            "/d/a/Recarve/tests/data.json",
+        )
+        with self.assertRaises(ValueError):
+            jq_compat.windows_path_to_msys("relative/data.json")
+
     def tearDown(self) -> None:
         self.temporary_directory.cleanup()
 

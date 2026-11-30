@@ -940,6 +940,67 @@ jobs:
           reference/strncpy > reference/strncpy-output.txt
           printf 'strncpy ok\n' | cmp - reference/strncpy-output.txt
 
+      - name: Capture native file and errno diagnostics
+        id: step_27_capture_native_file_and_errno_diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p reference/path-fixture
+          printf 'path fixture\n' > reference/path-fixture/data.txt
+          cat > "$RUNNER_TEMP/path-diagnostics.c" <<'C'
+          #include <errno.h>
+          #include <stdio.h>
+          #include <string.h>
+
+          static FILE *(*volatile guest_fopen)(const char *, const char *) = fopen;
+          static int (*volatile guest_fclose)(FILE *) = fclose;
+          static char *(*volatile guest_strerror)(int) = strerror;
+          static void (*volatile guest_perror)(const char *) = perror;
+
+          static int same(const char *left, const char *right) {
+              if (!left)
+                  return 0;
+              while (*left && *left == *right) {
+                  ++left;
+                  ++right;
+              }
+              return *left == *right;
+          }
+
+          int main(int argc, char **argv) {
+              if (argc != 3)
+                  return 2;
+              FILE *relative = guest_fopen(argv[1], "r");
+              if (!relative || guest_fclose(relative))
+                  return 3;
+              FILE *absolute = guest_fopen(argv[2], "r");
+              if (!absolute || guest_fclose(absolute))
+                  return 4;
+
+              errno = 0;
+              FILE *missing = guest_fopen("reference/path-fixture/missing.txt", "r");
+              if (missing || errno != ENOENT)
+                  return 5;
+              if (!same(guest_strerror(errno), "No such file or directory"))
+                  return 6;
+
+              errno = ENOENT;
+              guest_perror(NULL);
+              errno = ENOENT;
+              guest_perror("");
+              errno = ENOENT;
+              guest_perror("fixture");
+              return 0;
+          }
+          C
+          clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains \
+            "$RUNNER_TEMP/path-diagnostics.c" -o reference/path-diagnostics
+          reference/path-diagnostics reference/path-fixture/data.txt \
+            "$GITHUB_WORKSPACE/reference/path-fixture/data.txt" \
+            2> reference/path-diagnostics.stderr
+          printf 'No such file or directory\n: No such file or directory\nfixture: No such file or directory\n' \
+            | cmp - reference/path-diagnostics.stderr
+
       - name: Capture native dirname behavior
         id: step_19_capture_native_dirname_behavior
         shell: bash
@@ -1388,6 +1449,17 @@ jobs:
           set -euo pipefail
           target/debug/recarve run reference/strncpy > strncpy-output.txt
           cmp reference/strncpy-output.txt strncpy-output.txt
+
+      - name: Compare Darwin file and errno diagnostics
+        id: step_27_compare_darwin_file_and_errno_diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+          target/debug/recarve run reference/path-diagnostics \
+            reference/path-fixture/data.txt \
+            "$GITHUB_WORKSPACE/reference/path-fixture/data.txt" \
+            2> path-diagnostics.stderr
+          cmp reference/path-diagnostics.stderr path-diagnostics.stderr
 
       - name: Compare Darwin environment behavior
         id: step_22_compare_darwin_environment_behavior
