@@ -42,6 +42,10 @@ jobs:
             native_key: intel-macos-native
     env:
       RECARVE_RUNNER_LABEL: ${{ matrix.runner }}
+      # The manifest pins exact generator and lockfile bytes on every host.
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
     steps:
       - name: Resolve and validate pinned baseline SHA
         id: revision
@@ -203,6 +207,10 @@ jobs:
                       failed=[c for c in cases if c.get('correctness') != 'passed' or c.get('reason')]
                       for case in failed:
                           f.write(f"- `{case.get('case_id','unknown')}`: {case.get('reason') or case.get('correctness','unknown')}\n")
+                      for case_id in data.get('native_large_cases_under_one_second', []):
+                          f.write(f"- `{case_id}`: native median below one second\n")
+                      for case_id in data.get('large_cases_with_unusable_memory_metrics', []):
+                          f.write(f"- `{case_id}`: missing or invalid peak memory\n")
                       if not failed: f.write('- No per-case calibration failures were recorded.\n')
                   except Exception as error:
                       f.write(f"- Could not parse partial calibration report: {error}\n")

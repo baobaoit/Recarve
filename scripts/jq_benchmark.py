@@ -457,10 +457,19 @@ def calibrate(args: argparse.Namespace) -> int:
     multiplier = int(policy["initial"] + policy["warmup"] + policy["measured"])
     projected_ns = sum(int(s["native"]["duration_ns"] + 2 * s["baseline"]["duration_ns"])
         for s in samples if "native" in s and "baseline" in s) * multiplier * 2
-    payload["status"] = "failed" if failed else "passed"
     payload["native_large_cases_under_one_second"] = [s["case_id"] for s in samples
         if "native" in s and next(c for c in manifest["workload_cases"] if c["case_id"] == s["case_id"])["size_class"] == "large"
         and s["native"]["duration_ns"] < 1_000_000_000]
+    large_ids = {case["case_id"] for case in manifest["workload_cases"] if case["size_class"] == "large"}
+    unusable_metrics = [
+        sample["case_id"] for sample in samples
+        if sample["case_id"] in large_ids and sample.get("correctness") == "passed"
+        and any(result.get("error") or not result.get("peak_memory_bytes")
+                for result in [*sample["native_runs"], sample["baseline"]])
+    ]
+    too_short = payload["native_large_cases_under_one_second"]
+    payload["large_cases_with_unusable_memory_metrics"] = unusable_metrics
+    payload["status"] = "failed" if failed or too_short or unusable_metrics else "passed"
     payload["projected_full_acceptance_seconds_per_host"] = projected_ns / 1_000_000_000
     payload["category_status"] = {category: ("passed" if all(s["correctness"] == "passed" for s in samples
         if next(c for c in manifest["workload_cases"] if c["case_id"] == s["case_id"])["category"] == category) else "failed")
@@ -468,6 +477,11 @@ def calibrate(args: argparse.Namespace) -> int:
     _atomic_json(report / "calibration.json", payload)
     if failed:
         print("calibration correctness failed: " + ", ".join(failed), file=sys.stderr)
+    if too_short:
+        print("native large-case median below one second: " + ", ".join(too_short), file=sys.stderr)
+    if unusable_metrics:
+        print("large cases have unusable memory metrics: " + ", ".join(unusable_metrics), file=sys.stderr)
+    if payload["status"] == "failed":
         return 1
     print(f"calibration recorded {len(samples)} cases at {report}")
     return 0
