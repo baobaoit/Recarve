@@ -2,8 +2,6 @@ name: Build and publish release
 
 on:
   push:
-    branches:
-      - recarve/arm64-probe
     tags:
       - 'v*'
   workflow_dispatch:
