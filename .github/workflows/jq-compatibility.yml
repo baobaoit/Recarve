@@ -177,7 +177,7 @@ jobs:
         id: collect
         env:
           RECARVE_INSTRUCTION_LIMIT: '200000000'
-        run: python scripts/jq_compat.py collect --source jq-source --binary baseline/jq-release/jq-macos-arm64 --recarve ${{ matrix.binary }} --report target-report
+        run: python scripts/jq_compat.py collect --source jq-source --binary baseline/jq-release/jq-macos-arm64 --recarve ${{ matrix.binary }} --report target-report --long-suite-instruction-limit 3000000000
       - name: Upload target logs and results
         id: upload
         if: always()

@@ -16,6 +16,7 @@ SUITES = (
     "mantest", "jqtest", "shtest", "utf8test", "base64test", "uritest",
     "optionaltest", "onigtest", "manonigtest",
 )
+LONG_INSTRUCTION_SUITES = frozenset(("mantest", "jqtest", "onigtest"))
 CASES = {
     "version": (["--version"], b""),
     "json-add": (["add"], b"[6,12,24]\n"),
@@ -77,7 +78,21 @@ def windows_path_to_msys(path: str | Path) -> str:
     return f"/{drive[0].lower()}{suffix}"
 
 
+def positive_instruction_limit(value: str) -> int:
+    """Parse a positive guest instruction limit for selected long suites."""
+    try:
+        limit = int(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("instruction limit must be a positive integer") from error
+    if limit < 1:
+        raise argparse.ArgumentTypeError("instruction limit must be a positive integer")
+    return limit
+
+
 def collect(args):
+    long_suite_limit = getattr(args, "long_suite_instruction_limit", None)
+    if long_suite_limit is not None and args.recarve is None:
+        raise SystemExit("--long-suite-instruction-limit requires --recarve")
     root = args.source.resolve()
     report = args.report.resolve()
     report.mkdir(parents=True, exist_ok=True)
@@ -127,8 +142,12 @@ exec "$JQ_MACHO" "$@"
     }
     write_results(report, results)
     for name in SUITES:
+        suite_env = env
+        if name in LONG_INSTRUCTION_SUITES and args.recarve and long_suite_limit is not None:
+            suite_env = env.copy()
+            suite_env["RECARVE_INSTRUCTION_LIMIT"] = str(long_suite_limit)
         results["results"][name] = run(
-            [bash, "--posix", *(["-x"] if name == "shtest" else []), f"./tests/{name}"], root, env, b"", report, name, args.suite_timeout,
+            [bash, "--posix", *(["-x"] if name == "shtest" else []), f"./tests/{name}"], root, suite_env, b"", report, name, args.suite_timeout,
         )
         write_results(report, results)
     for name, (options, stdin) in CASES.items():
@@ -335,6 +354,13 @@ def main():
     runner.add_argument("--recarve", type=Path)
     runner.add_argument("--report", required=True, type=Path)
     runner.add_argument("--suite-timeout", type=int, default=180)
+    runner.add_argument(
+        "--long-suite-instruction-limit",
+        type=positive_instruction_limit,
+        help=(
+            "override RECARVE_INSTRUCTION_LIMIT for mantest, jqtest, and onigtest only"
+        ),
+    )
     reporter = modes.add_parser("summarize")
     reporter.add_argument("--report", required=True, type=Path)
     reporter.add_argument("--baseline", type=Path)

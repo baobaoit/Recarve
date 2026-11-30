@@ -57,6 +57,12 @@ class SummarizeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             jq_compat.windows_path_to_msys("relative/data.json")
 
+    def test_positive_instruction_limit(self) -> None:
+        self.assertEqual(jq_compat.positive_instruction_limit("3000000000"), 3_000_000_000)
+        for value in ("0", "-1", "not-a-number"):
+            with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
+                jq_compat.positive_instruction_limit(value)
+
     def tearDown(self) -> None:
         self.temporary_directory.cleanup()
 
@@ -224,6 +230,62 @@ class SummarizeTests(unittest.TestCase):
         ):
             jq_compat.collect(invalid_args)
         self.assertFalse((stale_report / "results.json").exists())
+
+    def test_collect_scopes_long_limit_to_three_suites(self) -> None:
+        source = self.root / "jq-source"
+        source.mkdir()
+        binary = self.root / "jq-macos-arm64"
+        binary.write_bytes(b"fake executable for mocked checksum")
+        report = self.root / "scoped-limit"
+        args = argparse.Namespace(
+            source=source,
+            binary=binary,
+            recarve=self.root / "recarve",
+            report=report,
+            suite_timeout=180,
+            long_suite_instruction_limit=3_000_000_000,
+        )
+        native_args = argparse.Namespace(
+            source=source,
+            binary=binary,
+            recarve=None,
+            report=self.root / "native-with-long-limit",
+            suite_timeout=180,
+            long_suite_instruction_limit=3_000_000_000,
+        )
+        with self.assertRaisesRegex(SystemExit, "requires --recarve"):
+            jq_compat.collect(native_args)
+
+        calls = []
+
+        def fake_run(command, cwd, env, stdin, report, name, timeout):
+            calls.append((name, dict(env), timeout))
+            return {"status": "completed", "exit": 0, "seconds": 0.01}
+
+        with (
+            mock.patch.dict(jq_compat.os.environ, {"RECARVE_INSTRUCTION_LIMIT": "200000000"}, clear=True),
+            mock.patch.object(
+                jq_compat.hashlib,
+                "sha256",
+                return_value=mock.Mock(hexdigest=lambda: jq_compat.JQ_SHA256),
+            ),
+            mock.patch.object(
+                jq_compat.subprocess,
+                "check_output",
+                return_value=jq_compat.SOURCE_COMMIT,
+            ),
+            mock.patch.object(jq_compat, "run", side_effect=fake_run),
+        ):
+            jq_compat.collect(args)
+
+        limits = {name: env["RECARVE_INSTRUCTION_LIMIT"] for name, env, _ in calls}
+        for name in jq_compat.LONG_INSTRUCTION_SUITES:
+            self.assertEqual(limits[name], "3000000000")
+        for name in set(jq_compat.SUITES) - jq_compat.LONG_INSTRUCTION_SUITES:
+            self.assertEqual(limits[name], "200000000")
+        for name in jq_compat.CASES:
+            self.assertEqual(limits[name], "200000000")
+        self.assertTrue(all(timeout == 180 for _, _, timeout in calls[: len(jq_compat.SUITES)]))
 
 
 if __name__ == "__main__":
