@@ -23,6 +23,8 @@ jobs:
   build:
     name: Prepare binary - ${{ matrix.host }}
     runs-on: ${{ matrix.runner }}
+    env:
+      RECARVE_RUNNER_LABEL: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
@@ -107,12 +109,24 @@ jobs:
               return hashlib.sha256(path.read_bytes()).hexdigest()
           def version(*args):
               return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT).strip()
+          if os.name == 'nt':
+              c_compiler = os.environ.get('CC', 'MSVC cl.exe')
+              target = version('rustc', '--print', 'host-tuple')
+          elif platform.system() == 'Darwin':
+              clang = subprocess.check_output(['xcrun', '--find', 'clang'], text=True).strip()
+              c_compiler = version(clang, '--version').splitlines()[0]
+              target = version('rustc', '--print', 'host-tuple')
+          else:
+              c_compiler = version('cc', '--version').splitlines()[0]
+              target = version('rustc', '--print', 'host-tuple')
           info = {
               'source_sha': os.environ['RUNTIME_SHA'],
               'binary_filename': binary.name,
               'binary_sha256': digest(binary),
               'lockfile_sha256': digest(pathlib.Path('Cargo.lock')),
               'rustc_version': version('rustc', '--version', '--verbose'),
+              'c_compiler_version': c_compiler,
+              'target_triple': target,
               'cargo_version': version('cargo', '--version'),
               'build_command': ['cargo', 'build', '--release', '--locked'],
               'host': os.environ['HOST_NAME'],

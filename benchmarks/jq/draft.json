@@ -1,0 +1,504 @@
+{
+  "schema_version": 1,
+  "state": "draft",
+  "manifest_id": "",
+  "jq_version": "1.8.1",
+  "generator_revision": "0daeb898a38c337f36b4de09dc3bedb427ad3c4b",
+  "generator_sha256": "fd3107496c9d90ae8d064ed25a0186d5203b90ca7ab197ad3d5003b04e263106",
+  "asset_records": {
+    "guest": {
+      "filename": "jq-macos-arm64",
+      "sha256": "a9fe3ea2f86dfc72f6728417521ec9067b343277152b114f4e98d8cb0e263603"
+    },
+    "linux-native": {
+      "filename": "jq-linux-amd64",
+      "sha256": "020468de7539ce70ef1bceaf7cde2e8c4f2ca6c3afb84642aabc5c97d9fc2a0d"
+    },
+    "windows-native": {
+      "filename": "jq-windows-amd64.exe",
+      "sha256": "23cb60a1354eed6bcc8d9b9735e8c7b388cd1fdcb75726b93bc299ef22dd9334"
+    },
+    "intel-macos-native": {
+      "filename": "jq-macos-amd64",
+      "sha256": "e80dbe0d2a2597e3c11c404f03337b981d74b4a8504b70586c354b7697a7c27f"
+    }
+  },
+  "jq_source_commit": "4467af7068b1bcd7f882defff6e7ea674c5357f4",
+  "baseline_runtime": {
+    "revision": "0daeb898a38c337f36b4de09dc3bedb427ad3c4b",
+    "lockfile_sha256": "c357621ba15612a2bc371bc7e211ec89cd292a1b0babe889dc407f842a4a4c32",
+    "target": "x86_64",
+    "profile": "release",
+    "cargo_flags": [
+      "build",
+      "--release",
+      "--locked"
+    ]
+  },
+  "toolchain_selection": {
+    "rust": "UNRESOLVED: rustc unavailable in implementation environment; pin exact GitHub Actions calibration version before freeze",
+    "c_compiler": "UNRESOLVED: record on each runner during calibration"
+  },
+  "environment_allowlist": {
+    "LC_ALL": "C",
+    "LANG": "C",
+    "TZ": "UTC",
+    "NO_COLOR": "1",
+    "TERM": "dumb"
+  },
+  "sample_policy": {
+    "initial": 1,
+    "warmup": 3,
+    "measured": 10,
+    "execution_orders": [
+      [
+        "native",
+        "baseline",
+        "candidate"
+      ],
+      [
+        "native",
+        "candidate",
+        "baseline"
+      ],
+      [
+        "baseline",
+        "native",
+        "candidate"
+      ],
+      [
+        "baseline",
+        "candidate",
+        "native"
+      ],
+      [
+        "candidate",
+        "native",
+        "baseline"
+      ],
+      [
+        "candidate",
+        "baseline",
+        "native"
+      ]
+    ]
+  },
+  "workload_cases": [
+    {
+      "case_id": "startup-version",
+      "category": "startup",
+      "size_class": "startup",
+      "jq_args": [
+        "--version"
+      ],
+      "native_windows_args": [],
+      "generator": {
+        "seed": 0,
+        "record_count": 0,
+        "maximum_records": 1000000
+      },
+      "input_path": "startup-version.jsonl",
+      "input_mode": "stdin",
+      "output_mode": "file",
+      "expected_exit_status": 0,
+      "reference_kind": "portable",
+      "reference_hashes": {},
+      "instruction_limit": 20000000,
+      "timeout_seconds": 180,
+      "calibration_duration_ns_by_host": {},
+      "input_bytes": 8,
+      "input_sha256": "e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c"
+    },
+    {
+      "case_id": "startup-null-constant",
+      "category": "startup",
+      "size_class": "startup",
+      "jq_args": [
+        "-n",
+        "2 + 3"
+      ],
+      "native_windows_args": [],
+      "generator": {
+        "seed": 0,
+        "record_count": 0,
+        "maximum_records": 1000000
+      },
+      "input_path": "startup-null-constant.jsonl",
+      "input_mode": "stdin",
+      "output_mode": "file",
+      "expected_exit_status": 0,
+      "reference_kind": "portable",
+      "reference_hashes": {},
+      "instruction_limit": 20000000,
+      "timeout_seconds": 180,
+      "calibration_duration_ns_by_host": {},
+      "input_bytes": 8,
+      "input_sha256": "e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c"
+    },
+    {
+      "case_id": "startup-tiny-filter",
+      "category": "startup",
+      "size_class": "startup",
+      "jq_args": [
+        "-c",
+        ".a"
+      ],
+      "native_windows_args": [],
+      "generator": {
+        "seed": 0,
+        "record_count": 0,
+        "maximum_records": 1000000
+      },
+      "input_path": "startup-tiny-filter.jsonl",
+      "input_mode": "stdin",
+      "output_mode": "file",
+      "expected_exit_status": 0,
+      "reference_kind": "portable",
+      "reference_hashes": {},
+      "instruction_limit": 20000000,
+      "timeout_seconds": 180,
+      "calibration_duration_ns_by_host": {},
+      "input_bytes": 8,
+      "input_sha256": "e346432021b04179518d9614f3560ccd71354a4ee101ddcb893d6959a9d6301c"
+    },
+    {
+      "case_id": "filter-small",
+      "category": "filter",
+      "size_class": "small",
+      "jq_args": [
+        "-c",
+        "select(.value % 2 == 0) | {value}"
+      ],
+      "native_windows_args": [
+        "--binary"
+      ],
+      "generator": {
+        "seed": 0,
+        "record_count": 100,
+        "maximum_records": 1000000
+      },
+      "input_path": "filter-small.jsonl",
+      "input_mode": "stdin",
+      "output_mode": "file",
+      "expected_exit_status": 0,
+      "reference_kind": "portable",
+      "reference_hashes": {},
+      "instruction_limit": 20000000,
+      "timeout_seconds": 180,
+      "calibration_duration_ns_by_host": {},
+      "input_bytes": 9503,
+      "input_sha256": "a9fa4b9a07e88a2e50b5f629ab845e05c2414517f675f182cfc9eb0c03df199d"
+    },
+    {
+      "case_id": "filter-large",
+      "category": "filter",
+      "size_class": "large",
+      "jq_args": [
+        "-c",
+        "select(.value % 2 == 0) | {value}"
+      ],
+      "native_windows_args": [
+        "--binary"
+      ],
+      "generator": {
+        "seed": 0,
+        "record_count": 10000,
+        "maximum_records": 1000000
+      },
+      "input_path": "filter-large.jsonl",
+      "input_mode": "stdin",
+      "output_mode": "file",
+      "expected_exit_status": 0,
+      "reference_kind": "portable",
+      "reference_hashes": {},
+      "instruction_limit": 20000000,
+      "timeout_seconds": 180,
+      "calibration_duration_ns_by_host": {},
+      "input_bytes": 972356,
+      "input_sha256": "f2f5a0163cb29c5e627e7962060f5f4cc2da6de2888816343bcbb0d2bbd8a08a"
+    },
+    {
+      "case_id": "aggregate-small",
+      "category": "aggregate",
+      "size_class": "small",
+      "jq_args": [
+        "-n",
+        "reduce inputs as $r (0; . + $r.value)"
+      ],
+      "native_windows_args": [
+        "--binary"
+      ],
+      "generator": {
+        "seed": 0,
+        "record_count": 100,
+        "maximum_records": 1000000
+      },
+      "input_path": "aggregate-small.jsonl",
+      "input_mode": "stdin",
+      "output_mode": "file",
+      "expected_exit_status": 0,
+      "reference_kind": "portable",
+      "reference_hashes": {},
+      "instruction_limit": 20000000,
+      "timeout_seconds": 180,
+      "calibration_duration_ns_by_host": {},
+      "input_bytes": 9503,
+      "input_sha256": "a9fa4b9a07e88a2e50b5f629ab845e05c2414517f675f182cfc9eb0c03df199d"
+    },
+    {
+      "case_id": "aggregate-large",
+      "category": "aggregate",
+      "size_class": "large",
+      "jq_args": [
+        "-n",
+        "reduce inputs as $r (0; . + $r.value)"
+      ],
+      "native_windows_args": [
+        "--binary"
+      ],
+      "generator": {
+        "seed": 0,
+        "record_count": 10000,
+        "maximum_records": 1000000
+      },
+      "input_path": "aggregate-large.jsonl",
+      "input_mode": "stdin",
+      "output_mode": "file",
+      "expected_exit_status": 0,
+      "reference_kind": "portable",
+      "reference_hashes": {},
+      "instruction_limit": 20000000,
+      "timeout_seconds": 180,
+      "calibration_duration_ns_by_host": {},
+      "input_bytes": 972356,
+      "input_sha256": "f2f5a0163cb29c5e627e7962060f5f4cc2da6de2888816343bcbb0d2bbd8a08a"
+    },
+    {
+      "case_id": "sort-small",
+      "category": "sort",
+      "size_class": "small",
+      "jq_args": [
+        "-c",
+        ".values | sort | .[0]"
+      ],
+      "native_windows_args": [
+        "--binary"
+      ],
+      "generator": {
+        "seed": 0,
+        "record_count": 100,
+        "maximum_records": 1000000
+      },
+      "input_path": "sort-small.jsonl",
+      "input_mode": "stdin",
+      "output_mode": "file",
+      "expected_exit_status": 0,
+      "reference_kind": "portable",
+      "reference_hashes": {},
+      "instruction_limit": 20000000,
+      "timeout_seconds": 180,
+      "calibration_duration_ns_by_host": {},
+      "input_bytes": 9503,
+      "input_sha256": "a9fa4b9a07e88a2e50b5f629ab845e05c2414517f675f182cfc9eb0c03df199d"
+    },
+    {
+      "case_id": "sort-large",
+      "category": "sort",
+      "size_class": "large",
+      "jq_args": [
+        "-c",
+        ".values | sort | .[0]"
+      ],
+      "native_windows_args": [
+        "--binary"
+      ],
+      "generator": {
+        "seed": 0,
+        "record_count": 10000,
+        "maximum_records": 1000000
+      },
+      "input_path": "sort-large.jsonl",
+      "input_mode": "stdin",
+      "output_mode": "file",
+      "expected_exit_status": 0,
+      "reference_kind": "portable",
+      "reference_hashes": {},
+      "instruction_limit": 20000000,
+      "timeout_seconds": 180,
+      "calibration_duration_ns_by_host": {},
+      "input_bytes": 972356,
+      "input_sha256": "f2f5a0163cb29c5e627e7962060f5f4cc2da6de2888816343bcbb0d2bbd8a08a"
+    },
+    {
+      "case_id": "string-small",
+      "category": "string",
+      "size_class": "small",
+      "jq_args": [
+        "-r",
+        ".text | ascii_upcase | @base64"
+      ],
+      "native_windows_args": [
+        "--binary"
+      ],
+      "generator": {
+        "seed": 0,
+        "record_count": 100,
+        "maximum_records": 1000000
+      },
+      "input_path": "string-small.jsonl",
+      "input_mode": "stdin",
+      "output_mode": "file",
+      "expected_exit_status": 0,
+      "reference_kind": "portable",
+      "reference_hashes": {},
+      "instruction_limit": 20000000,
+      "timeout_seconds": 180,
+      "calibration_duration_ns_by_host": {},
+      "input_bytes": 9503,
+      "input_sha256": "a9fa4b9a07e88a2e50b5f629ab845e05c2414517f675f182cfc9eb0c03df199d"
+    },
+    {
+      "case_id": "string-large",
+      "category": "string",
+      "size_class": "large",
+      "jq_args": [
+        "-r",
+        ".text | ascii_upcase | @base64"
+      ],
+      "native_windows_args": [
+        "--binary"
+      ],
+      "generator": {
+        "seed": 0,
+        "record_count": 10000,
+        "maximum_records": 1000000
+      },
+      "input_path": "string-large.jsonl",
+      "input_mode": "stdin",
+      "output_mode": "file",
+      "expected_exit_status": 0,
+      "reference_kind": "portable",
+      "reference_hashes": {},
+      "instruction_limit": 20000000,
+      "timeout_seconds": 180,
+      "calibration_duration_ns_by_host": {},
+      "input_bytes": 972356,
+      "input_sha256": "f2f5a0163cb29c5e627e7962060f5f4cc2da6de2888816343bcbb0d2bbd8a08a"
+    },
+    {
+      "case_id": "regex-small",
+      "category": "regex",
+      "size_class": "small",
+      "jq_args": [
+        "-c",
+        ".text | capture(\"(?<suffix>[0-9]+)$\")"
+      ],
+      "native_windows_args": [
+        "--binary"
+      ],
+      "generator": {
+        "seed": 0,
+        "record_count": 100,
+        "maximum_records": 1000000
+      },
+      "input_path": "regex-small.jsonl",
+      "input_mode": "stdin",
+      "output_mode": "file",
+      "expected_exit_status": 0,
+      "reference_kind": "portable",
+      "reference_hashes": {},
+      "instruction_limit": 20000000,
+      "timeout_seconds": 180,
+      "calibration_duration_ns_by_host": {},
+      "input_bytes": 9503,
+      "input_sha256": "a9fa4b9a07e88a2e50b5f629ab845e05c2414517f675f182cfc9eb0c03df199d"
+    },
+    {
+      "case_id": "regex-large",
+      "category": "regex",
+      "size_class": "large",
+      "jq_args": [
+        "-c",
+        ".text | capture(\"(?<suffix>[0-9]+)$\")"
+      ],
+      "native_windows_args": [
+        "--binary"
+      ],
+      "generator": {
+        "seed": 0,
+        "record_count": 10000,
+        "maximum_records": 1000000
+      },
+      "input_path": "regex-large.jsonl",
+      "input_mode": "file",
+      "output_mode": "file",
+      "expected_exit_status": 0,
+      "reference_kind": "portable",
+      "reference_hashes": {},
+      "instruction_limit": 20000000,
+      "timeout_seconds": 180,
+      "calibration_duration_ns_by_host": {},
+      "input_bytes": 972356,
+      "input_sha256": "f2f5a0163cb29c5e627e7962060f5f4cc2da6de2888816343bcbb0d2bbd8a08a"
+    },
+    {
+      "case_id": "stream-small",
+      "category": "stream",
+      "size_class": "small",
+      "jq_args": [
+        "--stream",
+        "-n",
+        "reduce inputs as $i (0; . + (if ($i | length) == 2 then 1 else 0 end))"
+      ],
+      "native_windows_args": [
+        "--binary"
+      ],
+      "generator": {
+        "seed": 0,
+        "record_count": 100,
+        "maximum_records": 1000000
+      },
+      "input_path": "stream-small.jsonl",
+      "input_mode": "stdin",
+      "output_mode": "file",
+      "expected_exit_status": 0,
+      "reference_kind": "portable",
+      "reference_hashes": {},
+      "instruction_limit": 20000000,
+      "timeout_seconds": 180,
+      "calibration_duration_ns_by_host": {},
+      "input_bytes": 9503,
+      "input_sha256": "a9fa4b9a07e88a2e50b5f629ab845e05c2414517f675f182cfc9eb0c03df199d"
+    },
+    {
+      "case_id": "stream-large",
+      "category": "stream",
+      "size_class": "large",
+      "jq_args": [
+        "--stream",
+        "-n",
+        "reduce inputs as $i (0; . + (if ($i | length) == 2 then 1 else 0 end))"
+      ],
+      "native_windows_args": [
+        "--binary"
+      ],
+      "generator": {
+        "seed": 0,
+        "record_count": 10000,
+        "maximum_records": 1000000
+      },
+      "input_path": "stream-large.jsonl",
+      "input_mode": "stdin",
+      "output_mode": "file",
+      "expected_exit_status": 0,
+      "reference_kind": "portable",
+      "reference_hashes": {},
+      "instruction_limit": 20000000,
+      "timeout_seconds": 180,
+      "calibration_duration_ns_by_host": {},
+      "input_bytes": 972356,
+      "input_sha256": "f2f5a0163cb29c5e627e7962060f5f4cc2da6de2888816343bcbb0d2bbd8a08a"
+    }
+  ],
+  "calibration_evidence_references": []
+}
