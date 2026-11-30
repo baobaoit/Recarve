@@ -858,6 +858,7 @@ jobs:
 
           struct item { int key; int identity; };
           static unsigned comparisons;
+          static int nested_failed;
 
           static int compare_items(const void *left, const void *right) {
               const struct item *a = left;
@@ -866,9 +867,17 @@ jobs:
               return (a->key > b->key) - (a->key < b->key);
           }
 
+          static int compare_with_nested_sort(const void *left, const void *right) {
+              struct item nested[] = {{2, 0}, {1, 1}};
+              qsort(nested, 2, sizeof(nested[0]), compare_items);
+              if (nested[0].key != 1 || nested[1].key != 2)
+                  nested_failed = 1;
+              return compare_items(left, right);
+          }
+
           int main(void) {
               struct item items[] = {{3, 0}, {1, 1}, {2, 2}, {1, 3}};
-              qsort(items, 4, sizeof(items[0]), compare_items);
+              qsort(items, 4, sizeof(items[0]), compare_with_nested_sort);
               for (unsigned i = 1; i < 4; ++i)
                   if (items[i - 1].key > items[i].key)
                       return 2;
@@ -878,7 +887,7 @@ jobs:
                       return 3;
                   seen |= 1u << items[i].identity;
               }
-              if (seen != 15 || comparisons == 0)
+              if (seen != 15 || comparisons == 0 || nested_failed)
                   return 4;
 
               comparisons = 0;

@@ -110,7 +110,7 @@ const MAX_IO: usize = 1024 * 1024;
 pub struct RuntimeData {
     bridges: BTreeMap<u64, Arc<dyn Fn(&mut Unicorn<'_, RuntimeData>) -> Result<(), String>>>,
     random_seed: Option<u32>,
-    qsort: Option<QsortState>,
+    qsort: Vec<QsortState>,
     pub bridge_error: Option<String>,
     pub termination: Option<process::Termination>,
     pub exit_callbacks: Vec<u64>,
@@ -419,9 +419,6 @@ fn qsort(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     if count <= 1 || size == 0 {
         return Ok(());
     }
-    if cpu.get_data().qsort.is_some() {
-        return Err("nested _qsort calls are not supported".into());
-    }
     let total_size = count
         .checked_mul(size)
         .ok_or("_qsort array size overflows")?;
@@ -430,7 +427,7 @@ fn qsort(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     validate_buffer(cpu, comparator, 4, Prot::EXEC)?;
 
     let build_root = count / 2 - 1;
-    cpu.get_data_mut().qsort = Some(QsortState {
+    cpu.get_data_mut().qsort.push(QsortState {
         base,
         size,
         comparator,
@@ -453,7 +450,7 @@ fn qsort_schedule(
     let state = cpu
         .get_data_mut()
         .qsort
-        .as_mut()
+        .last_mut()
         .ok_or("_qsort comparator state is missing")?;
     let left_address = qsort_element_address(state, left)?;
     let right_address = qsort_element_address(state, right)?;
@@ -485,6 +482,8 @@ fn qsort_continue_sift(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String>
     let state = cpu
         .get_data()
         .qsort
+        .last()
+        .copied()
         .ok_or("_qsort comparator state is missing")?;
     let left_child = state
         .sift_root
@@ -523,7 +522,7 @@ fn qsort_return(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let comparison = cpu
         .get_data_mut()
         .qsort
-        .as_mut()
+        .last_mut()
         .and_then(|state| state.comparison.take())
         .ok_or("_qsort returned without a pending comparison")?;
 
@@ -532,6 +531,8 @@ fn qsort_return(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
             let state = cpu
                 .get_data()
                 .qsort
+                .last()
+                .copied()
                 .ok_or("_qsort comparator state is missing")?;
             let child = if result > 0 { left } else { right };
             qsort_schedule(
@@ -549,7 +550,7 @@ fn qsort_return(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
                 qsort_swap(cpu, parent, child)?;
                 cpu.get_data_mut()
                     .qsort
-                    .as_mut()
+                    .last_mut()
                     .ok_or("_qsort comparator state is missing")?
                     .sift_root = child;
                 qsort_continue_sift(cpu)
@@ -564,6 +565,8 @@ fn qsort_swap(cpu: &mut Unicorn<'_, RuntimeData>, left: u64, right: u64) -> Resu
     let state = cpu
         .get_data()
         .qsort
+        .last()
+        .copied()
         .ok_or("_qsort comparator state is missing")?;
     let left_address = qsort_element_address(&state, left)?;
     let right_address = qsort_element_address(&state, right)?;
@@ -583,13 +586,15 @@ fn qsort_finish_sift(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let state = cpu
         .get_data()
         .qsort
+        .last()
+        .copied()
         .ok_or("_qsort comparator state is missing")?;
     match state.phase {
         QsortPhase::Build if state.build_root != 0 => {
             let state = cpu
                 .get_data_mut()
                 .qsort
-                .as_mut()
+                .last_mut()
                 .ok_or("_qsort comparator state is missing")?;
             state.build_root -= 1;
             state.sift_root = state.build_root;
@@ -598,7 +603,7 @@ fn qsort_finish_sift(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         QsortPhase::Build => {
             cpu.get_data_mut()
                 .qsort
-                .as_mut()
+                .last_mut()
                 .ok_or("_qsort comparator state is missing")?
                 .phase = QsortPhase::Extract;
             qsort_extract_max(cpu)
@@ -611,12 +616,14 @@ fn qsort_extract_max(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let state = cpu
         .get_data()
         .qsort
+        .last()
+        .copied()
         .ok_or("_qsort comparator state is missing")?;
     if state.heap_size <= 1 {
         let return_address = cpu
             .get_data_mut()
             .qsort
-            .take()
+            .pop()
             .ok_or("_qsort comparator state is missing")?
             .return_address;
         return cpu
@@ -628,7 +635,7 @@ fn qsort_extract_max(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let state = cpu
         .get_data_mut()
         .qsort
-        .as_mut()
+        .last_mut()
         .ok_or("_qsort comparator state is missing")?;
     state.heap_size -= 1;
     state.sift_root = 0;

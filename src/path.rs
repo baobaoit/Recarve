@@ -76,6 +76,8 @@ pub fn realpath(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         Ok(path) => path,
         Err(error) => return null_with_error(cpu, errno::from_io_error(error.kind())),
     };
+    #[cfg(windows)]
+    let path = windows_guest_path(&path.to_string_lossy());
     let mut bytes = path.as_os_str().as_encoded_bytes().to_vec();
     if bytes.len() >= PATH_MAX {
         return null_with_error(cpu, errno::ENAMETOOLONG);
@@ -114,6 +116,20 @@ pub(crate) fn read_path(
             .unwrap_or(path);
         Ok(path.into())
     }
+}
+
+#[cfg(any(windows, test))]
+fn windows_guest_path(path: &str) -> std::path::PathBuf {
+    let normalized = path.replace('\\', "/");
+    let path = normalized.strip_prefix("//?/").unwrap_or(&normalized);
+    if let Some(unc) = path.strip_prefix("UNC/") {
+        return format!("//{unc}").into();
+    }
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b":/" {
+        return format!("/{}{}", bytes[0].to_ascii_lowercase() as char, &path[2..]).into();
+    }
+    path.into()
 }
 
 #[cfg(any(windows, test))]
@@ -159,6 +175,14 @@ fn null_with_error(cpu: &mut Unicorn<'_, RuntimeData>, number: i32) -> Result<()
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn returns_darwin_style_paths_from_windows_canonical_paths() {
+        assert_eq!(
+            super::windows_guest_path(r"\\?\D:\a\Recarve\file.json").to_str(),
+            Some("/d/a/Recarve/file.json")
+        );
+    }
+
     #[test]
     fn maps_msys_drive_paths_to_windows_paths() {
         assert_eq!(

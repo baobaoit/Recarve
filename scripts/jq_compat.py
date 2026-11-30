@@ -95,7 +95,7 @@ def collect(args):
     env.pop("JQ", None)
     env.update({
         "LC_ALL": "C",
-        "RECARVE_GUEST_ENV": "HOME,JQ_COLORS,LC_ALL,NO_COLOR,TZ",
+        "RECARVE_GUEST_ENV": "HOME,JQ_COLORS,LC_ALL,NO_COLOR,PAGER,TZ",
         "JQ_MACHO": str(binary),
         "RECARVE_JQ": str(args.recarve.resolve()) if args.recarve else "",
     })
