@@ -1040,6 +1040,9 @@ jobs:
           #include <unistd.h>
 
           static char *(*volatile guest_strptime)(const char *, const char *, struct tm *) = strptime;
+          static time_t (*volatile guest_mktime)(struct tm *) = mktime;
+          static struct tm *(*volatile guest_gmtime_r)(const time_t *, struct tm *) = gmtime_r;
+          static size_t (*volatile guest_strftime)(char *, size_t, const char *, const struct tm *) = strftime;
           static ssize_t (*volatile guest_write)(int, const void *, size_t) = write;
 
           int main(void) {
@@ -1055,6 +1058,21 @@ jobs:
                   parsed.tm_mday != 19 || parsed.tm_hour != 3 || parsed.tm_min != 14 ||
                   parsed.tm_sec != 8)
                   return 3;
+              parsed.tm_isdst = 0;
+              parsed.tm_gmtoff = 0;
+              parsed.tm_zone = NULL;
+              time_t epoch = guest_mktime(&parsed);
+              if (epoch != (time_t)2147483648LL)
+                  return 4;
+              struct tm universal;
+              if (!guest_gmtime_r(&epoch, &universal) || universal.tm_year != 138 ||
+                  universal.tm_mon != 0 || universal.tm_mday != 19 ||
+                  universal.tm_hour != 3 || universal.tm_min != 14 || universal.tm_sec != 8)
+                  return 5;
+              char formatted[64];
+              if (guest_strftime(formatted, sizeof(formatted), "%A, %B %e, %Y", &universal) != 25 ||
+                  strcmp(formatted, "Tuesday, January 19, 2038") != 0)
+                  return 6;
 
               char named[] = "Tue 30 Jun 2015 at 14:39:02!";
               memset(&parsed, 0xa5, sizeof(parsed));
@@ -1062,18 +1080,47 @@ jobs:
               if (!next || *next != '!' || parsed.tm_wday != 2 || parsed.tm_mday != 30 ||
                   parsed.tm_mon != 5 || parsed.tm_year != 115 || parsed.tm_hour != 14 ||
                   parsed.tm_min != 39 || parsed.tm_sec != 2)
-                  return 4;
+                  return 7;
 
               char malformed[] = "2038/01/19";
               if (guest_strptime(malformed, "%Y-%m-%d", &parsed) != NULL)
-                  return 5;
-              return guest_write(STDOUT_FILENO, "strptime ok\n", 12) == 12 ? 0 : 6;
+                  return 8;
+              return guest_write(STDOUT_FILENO, "strptime ok\n", 12) == 12 ? 0 : 9;
           }
           C
           clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains \
             "$RUNNER_TEMP/strptime.c" -o reference/strptime
-          reference/strptime > reference/strptime-output.txt
+          TZ=UTC reference/strptime > reference/strptime-output.txt
           printf 'strptime ok\n' | cmp - reference/strptime-output.txt
+
+      - name: Capture native pthread create and join behavior
+        id: step_30_capture_native_pthread_create_and_join_behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/pthread.c" <<'C'
+          #include <pthread.h>
+          #include <stdint.h>
+          #include <unistd.h>
+
+          static void *worker(void *argument) {
+              return (void *)((uintptr_t)argument + 42);
+          }
+
+          int main(void) {
+              pthread_t thread;
+              void *result = NULL;
+              if (pthread_create(&thread, NULL, worker, (void *)8) != 0)
+                  return 2;
+              if (pthread_join(thread, &result) != 0 || (uintptr_t)result != 50)
+                  return 3;
+              return write(STDOUT_FILENO, "pthread ok\n", 11) == 11 ? 0 : 4;
+          }
+          C
+          clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains \
+            "$RUNNER_TEMP/pthread.c" -o reference/pthread
+          reference/pthread > reference/pthread-output.txt
+          printf 'pthread ok\n' | cmp - reference/pthread-output.txt
 
       - name: Capture native dirname behavior
         id: step_19_capture_native_dirname_behavior
@@ -1549,8 +1596,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          target/debug/recarve run reference/strptime > strptime-output.txt
+          TZ=UTC target/debug/recarve run reference/strptime > strptime-output.txt
           cmp reference/strptime-output.txt strptime-output.txt
+
+      - name: Compare Darwin pthread create and join behavior
+        id: step_30_compare_darwin_pthread_create_and_join_behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          target/debug/recarve run reference/pthread > pthread-output.txt
+          cmp reference/pthread-output.txt pthread-output.txt
 
       - name: Compare Darwin environment behavior
         id: step_22_compare_darwin_environment_behavior

@@ -82,7 +82,14 @@ const PERROR_ADDRESS: u64 = STRERROR_ADDRESS + 4;
 const QSORT_ADDRESS: u64 = PERROR_ADDRESS + 4;
 const QSORT_RETURN_ADDRESS: u64 = QSORT_ADDRESS + 4;
 const STRPTIME_ADDRESS: u64 = QSORT_RETURN_ADDRESS + 4;
-pub(crate) const MATH_BASE: u64 = STRPTIME_ADDRESS + 4;
+const STRFTIME_ADDRESS: u64 = STRPTIME_ADDRESS + 4;
+const MKTIME_ADDRESS: u64 = STRFTIME_ADDRESS + 4;
+const GMTIME_R_ADDRESS: u64 = MKTIME_ADDRESS + 4;
+const LOCALTIME_R_ADDRESS: u64 = GMTIME_R_ADDRESS + 4;
+const PTHREAD_CREATE_ADDRESS: u64 = LOCALTIME_R_ADDRESS + 4;
+const PTHREAD_JOIN_ADDRESS: u64 = PTHREAD_CREATE_ADDRESS + 4;
+pub(crate) const TIME_ZONE_BASE: u64 = WRITE_ADDRESS + 0xe00;
+pub(crate) const MATH_BASE: u64 = PTHREAD_JOIN_ADDRESS + 4;
 pub(crate) const STDIN_SLOT: u64 = WRITE_ADDRESS - PAGE_SIZE;
 const STDOUT_SLOT: u64 = STDIN_SLOT + 8;
 const STDIN_FILE: u64 = STDOUT_SLOT + 8;
@@ -159,6 +166,12 @@ pub fn symbol_address(name: &[u8]) -> Option<u64> {
         b"_perror" => Some(PERROR_ADDRESS),
         b"_qsort" => Some(QSORT_ADDRESS),
         b"_strptime" => Some(STRPTIME_ADDRESS),
+        b"_strftime" => Some(STRFTIME_ADDRESS),
+        b"_mktime" => Some(MKTIME_ADDRESS),
+        b"_gmtime_r" => Some(GMTIME_R_ADDRESS),
+        b"_localtime_r" => Some(LOCALTIME_R_ADDRESS),
+        b"_pthread_create" => Some(PTHREAD_CREATE_ADDRESS),
+        b"_pthread_join" => Some(PTHREAD_JOIN_ADDRESS),
         b"_read" => Some(READ_ADDRESS),
         b"_write" => Some(WRITE_ADDRESS),
         b"_getc" => Some(GETC_ADDRESS),
@@ -250,7 +263,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
     cpu.mem_map(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
-    let bridges: [(u64, Bridge); 74] = [
+    let bridges: [(u64, Bridge); 80] = [
         (OPEN_ADDRESS, crate::files::open),
         (FOPEN_ADDRESS, crate::files::fopen),
         (FDOPEN_ADDRESS, crate::files::fdopen),
@@ -264,6 +277,12 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         (PERROR_ADDRESS, perror),
         (QSORT_ADDRESS, qsort),
         (STRPTIME_ADDRESS, crate::time::strptime),
+        (STRFTIME_ADDRESS, crate::time::strftime),
+        (MKTIME_ADDRESS, crate::time::mktime),
+        (GMTIME_R_ADDRESS, crate::time::gmtime_r),
+        (LOCALTIME_R_ADDRESS, crate::time::localtime_r),
+        (PTHREAD_CREATE_ADDRESS, crate::threads::create),
+        (PTHREAD_JOIN_ADDRESS, crate::threads::join),
         (FPRINTF_ADDRESS, crate::format::fprintf),
         (PRINTF_ADDRESS, crate::format::printf),
         (FCLOSE_ADDRESS, fclose),
@@ -330,6 +349,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         install_bridge(cpu, address, bridge)?;
     }
     install_qsort_return(cpu)?;
+    crate::time::install(cpu)?;
     math::install(cpu)?;
     crate::threads::install(cpu, WRITE_ADDRESS + 0xf00)?;
     cpu.mem_protect(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::EXEC)
