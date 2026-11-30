@@ -854,8 +854,7 @@ fn perror(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         output.extend_from_slice(b": ");
     }
     output.extend_from_slice(&errno::message(number));
-    output.push(b'
-');
+    output.push(b'\n');
     Output::Stderr.write_stdio(cpu, &output)?;
     cpu.reg_write(RegisterARM64::X0, 0).map_err(unicorn_error)
 }
