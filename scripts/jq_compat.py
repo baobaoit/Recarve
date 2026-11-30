@@ -107,6 +107,10 @@ if [ -n "$RECARVE_JQ" ]; then
     if command -v cygpath >/dev/null 2>&1; then
         RECARVE_JQ=$(cygpath -u "$RECARVE_JQ")
         export RECARVE_MSYS_TMPDIR=$(cygpath -aw /tmp)
+        # The macOS guest uses HOME where native Windows jq falls back to USERPROFILE.
+        if [ -z "${HOME+x}" ] && [ -n "${USERPROFILE:-}" ]; then
+            export HOME="$USERPROFILE"
+        fi
     fi
     export MSYS2_ARG_CONV_EXCL='*'
     exec "$RECARVE_JQ" run "$JQ_MACHO" "$@"
