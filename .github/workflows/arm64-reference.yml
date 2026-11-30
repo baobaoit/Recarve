@@ -896,6 +896,50 @@ jobs:
           reference/qsort > reference/qsort-output.txt
           printf 'qsort ok\n' | cmp - reference/qsort-output.txt
 
+      - name: Capture native strncpy behavior
+        id: step_26_capture_native_strncpy_behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/strncpy.c" <<'C'
+          #include <stdint.h>
+          #include <string.h>
+          #include <unistd.h>
+
+          static char *(*volatile guest_strncpy)(char *, const char *, size_t) = strncpy;
+          static ssize_t (*volatile guest_write)(int, const void *, size_t) = write;
+
+          int main(void) {
+              char zero_length[] = "keep";
+              if (guest_strncpy(zero_length, (const char *)(uintptr_t)1, 0) != zero_length ||
+                  zero_length[0] != 'k')
+                  return 2;
+
+              char padded[4] = {'?', '?', '?', '?'};
+              if (guest_strncpy(padded, "a", sizeof(padded)) != padded ||
+                  padded[0] != 'a' || padded[1] != '\0' || padded[2] != '\0' ||
+                  padded[3] != '\0')
+                  return 3;
+
+              const char exact_source[3] = {'b', 'c', 'd'};
+              char exact[4] = {'?', '?', '?', '!'};
+              if (guest_strncpy(exact, exact_source, 3) != exact ||
+                  exact[0] != 'b' || exact[1] != 'c' || exact[2] != 'd' || exact[3] != '!')
+                  return 4;
+
+              char truncated[4] = {'?', '?', '?', '!'};
+              if (guest_strncpy(truncated, "wxyz", 3) != truncated ||
+                  truncated[0] != 'w' || truncated[1] != 'x' || truncated[2] != 'y' ||
+                  truncated[3] != '!')
+                  return 5;
+
+              return guest_write(STDOUT_FILENO, "strncpy ok\n", 11) == 11 ? 0 : 6;
+          }
+          C
+          clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains "$RUNNER_TEMP/strncpy.c" -o reference/strncpy
+          reference/strncpy > reference/strncpy-output.txt
+          printf 'strncpy ok\n' | cmp - reference/strncpy-output.txt
+
       - name: Capture native dirname behavior
         id: step_19_capture_native_dirname_behavior
         shell: bash
@@ -1336,6 +1380,14 @@ jobs:
           set -euo pipefail
           target/debug/recarve run reference/qsort > qsort-output.txt
           cmp reference/qsort-output.txt qsort-output.txt
+
+      - name: Compare Darwin strncpy behavior
+        id: step_26_compare_darwin_strncpy_behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          target/debug/recarve run reference/strncpy > strncpy-output.txt
+          cmp reference/strncpy-output.txt strncpy-output.txt
 
       - name: Compare Darwin environment behavior
         id: step_22_compare_darwin_environment_behavior
