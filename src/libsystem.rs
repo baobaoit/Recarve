@@ -1128,8 +1128,10 @@ fn perror(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let mut output = Vec::new();
     if prefix_address != 0 {
         let prefix = memory::read_string(cpu, prefix_address)?;
-        output.extend_from_slice(&prefix[..prefix.len() - 1]);
-        output.extend_from_slice(b": ");
+        if prefix.len() > 1 {
+            output.extend_from_slice(&prefix[..prefix.len() - 1]);
+            output.extend_from_slice(b": ");
+        }
     }
     output.extend_from_slice(&errno::message(number));
     output.push(b'\n');
