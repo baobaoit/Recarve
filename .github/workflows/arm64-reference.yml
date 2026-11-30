@@ -853,8 +853,8 @@ jobs:
         run: |
           set -euo pipefail
           cat > "$RUNNER_TEMP/qsort.c" <<'C'
-          #include <stdio.h>
           #include <stdlib.h>
+          #include <unistd.h>
 
           struct item { int key; int identity; };
           static unsigned comparisons;
@@ -887,7 +887,8 @@ jobs:
               qsort(items, 4, 0, compare_items);
               if (comparisons != 0)
                   return 5;
-              puts("qsort ok");
+              if (write(STDOUT_FILENO, "qsort ok\n", 9) != 9)
+                  return 6;
               return 0;
           }
           C
