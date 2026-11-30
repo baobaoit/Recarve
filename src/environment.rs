@@ -61,6 +61,12 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
             .filter(|name| !name.is_empty() && !name.contains(['=', '\0']))
             .filter_map(|name| {
                 let value = std::env::var_os(name)?;
+                #[cfg(windows)]
+                let value = if name == "HOME" {
+                    crate::path::windows_guest_path(&value.to_string_lossy()).into_os_string()
+                } else {
+                    value
+                };
                 Some(Entry {
                     name: name.as_bytes().to_vec(),
                     value: value.as_encoded_bytes().to_vec(),

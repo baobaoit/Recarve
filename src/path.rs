@@ -119,7 +119,7 @@ pub(crate) fn read_path(
 }
 
 #[cfg(any(windows, test))]
-fn windows_guest_path(path: &str) -> std::path::PathBuf {
+pub(crate) fn windows_guest_path(path: &str) -> std::path::PathBuf {
     let normalized = path.replace('\\', "/");
     let path = normalized.strip_prefix("//?/").unwrap_or(&normalized);
     if let Some(unc) = path.strip_prefix("UNC/") {
