@@ -15,9 +15,28 @@ Recarve is a Rust 2024 CLI for inspecting and running macOS ARM64 Mach-O program
 
 Use four-space indentation. Follow standard Rust naming with `snake_case` for modules and functions, `UpperCamelCase` for types, and `SCREAMING_SNAKE_CASE` for constants. Keep guest behavior in the relevant module and use the existing Darwin errno and guest-memory helpers when extending a bridge.
 
+Prefer safe Rust and existing Unicorn guest-memory APIs. Use checked arithmetic for guest addresses, lengths, alignment, and allocation sizes. Preserve memory permissions, range limits, zero-length behavior, and overlapping-copy semantics. Keep allocation ownership consistent on failure, especially when `realloc` cannot allocate a replacement.
+
+Bridge changes must preserve the Darwin ABI, errno, partial I/O, stream ordering, guest callbacks, and termination behavior. Keep error propagation explicit and avoid introducing panics for malformed guest input or recoverable host failures. Add dependencies or unsafe code only when the change requires them and document the reason.
+
 ## Testing
 
 Run `cargo test --locked` for Cargo test targets. Behavioral coverage comes from the ARM64 reference workflow, which compares native Apple Silicon fixtures with emulated results, and the jq 1.8.1 compatibility matrix, which compares the native baseline with Linux, Windows, and Intel macOS runs. For a guest behavior change, use a descriptively named fixture and check the relevant return value, output, or exit status against the native result. Run `python scripts/jq_compat.py collect --help` for local harness arguments. The repository sets no numeric coverage threshold.
+
+Run `python -m unittest discover -s scripts -p "test_*.py"` when changing the Python harnesses. Add focused regression coverage for changed behavior, including failure paths and guest-memory boundaries. Report checks that could not run and the concrete missing prerequisite.
+
+## Performance Work
+
+- Use the active feature specification for acceptance thresholds. The jq optimization design is in [specs/002-optimize-jq-performance/](specs/002-optimize-jq-performance/). Its benchmark commands and performance workflow are planned interfaces until implemented.
+- Record an immutable pre-change runtime revision, calibrate representative workloads, and freeze their inputs and limits before runtime optimization. Profile release builds to select changes and keep diagnostic instrumentation outside acceptance timings.
+- Compare host-native x86_64 jq, baseline Recarve, and candidate Recarve on the same host with the same jq release and equivalent inputs, environment, and output handling. Use isolated locked release builds with recorded toolchain and executable identities.
+- Preserve instruction limits, guest-memory checks, allocation bounds, and observable I/O behavior during optimization. Measure startup separately from processing throughput and verify stdout, stderr, and exit status before accepting timing results.
+- Retain raw samples, peak-memory metric definitions, failures, and incomplete results. Apply the feature's stability and regression rules independently on Windows, Linux, and Intel macOS. A completed benchmark run establishes a speedup only when its measured acceptance gates pass.
+- When running reusable workflows for multiple runtime revisions, pass explicit checkout refs and use distinct artifact names for each revision and attempt. Define concrete report field names, types, and required/optional rules in the data model and contract before implementing report producers and readers.
+
+## Feature Planning
+
+Use `.specify/feature.json` and the Spec Kit prerequisite scripts to locate the active feature; its directory can differ from the current Git branch. Keep `spec.md`, `plan.md`, `tasks.md`, and contracts consistent when changing requirements or interfaces. Treat unfilled constitution placeholders as template content.
 
 ## Commits and Pull Requests
 
