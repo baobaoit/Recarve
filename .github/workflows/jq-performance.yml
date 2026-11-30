@@ -1,18 +1,21 @@
-name: jq performance build preparation
+name: jq performance calibration
 
 on:
+  # The first calibration is intentionally triggered by the tooling push to
+  # test. The runtime itself is always built from draft.json's immutable SHA.
   push:
-    branches:
-      - test
+    branches: [test]
   workflow_dispatch:
     inputs:
-      runtime_sha:
-        description: 'Full runtime commit SHA (empty uses this workflow revision)'
+      baseline_ref:
+        description: Full source SHA of the pre-optimization runtime
         required: false
+        default: 0daeb898a38c337f36b4de09dc3bedb427ad3c4b
         type: string
   workflow_call:
     inputs:
-      runtime_sha:
+      baseline_ref:
+        description: Full source SHA of the pre-optimization runtime
         required: true
         type: string
 
@@ -20,65 +23,81 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Prepare binary - ${{ matrix.host }}
+  calibrate:
+    name: Calibrate - ${{ matrix.host }}
     runs-on: ${{ matrix.runner }}
-    env:
-      RECARVE_RUNNER_LABEL: ${{ matrix.runner }}
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         include:
           - host: linux-x86_64
             runner: ubuntu-24.04
-            binary: target/release/recarve
+            native_key: linux-native
           - host: windows-x86_64
             runner: windows-2025
-            binary: target/release/recarve.exe
-          - host: macos-intel-x86_64
+            native_key: windows-native
+          - host: intel-macos-x86_64
             runner: macos-15-intel
-            binary: target/release/recarve
+            native_key: intel-macos-native
+    env:
+      RECARVE_RUNNER_LABEL: ${{ matrix.runner }}
     steps:
-      - name: Validate runtime revision
+      - name: Resolve and validate pinned baseline SHA
         id: revision
         shell: bash
         env:
-          REQUESTED_SHA: ${{ inputs.runtime_sha }}
-          DEFAULT_SHA: ${{ github.sha }}
+          REQUESTED_SHA: ${{ inputs.baseline_ref }}
+          DEFAULT_SHA: 0daeb898a38c337f36b4de09dc3bedb427ad3c4b
         run: |
           sha="${REQUESTED_SHA:-$DEFAULT_SHA}"
-          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo 'A full lowercase 40-character commit SHA is required.' >&2
-            exit 1
-          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo 'baseline_ref must be a full lowercase commit SHA' >&2; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - name: Checkout tooling revision
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check out immutable baseline independently
+        uses: actions/checkout@v4
         with:
           ref: ${{ steps.revision.outputs.sha }}
+          path: immutable-baseline
           persist-credentials: false
-      - name: Verify checkout and host architecture
-        shell: bash
-        env:
-          EXPECTED_SHA: ${{ steps.revision.outputs.sha }}
-        run: |
-          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          test "$RUNNER_ARCH" = X64
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify benchmark process adapter
+        run: python -m unittest discover -s scripts -p test_benchmark_process.py -v
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.90.0
-      - name: Cache Cargo downloads
-        id: cargo-cache
-        uses: actions/cache@v4
+      - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: jq-cargo-${{ runner.os }}-${{ runner.arch }}-rust-1.90.0-${{ hashFiles('Cargo.lock') }}
+          key: jq-cargo-${{ runner.os }}-${{ runner.arch }}-rust-1.90.0-${{ hashFiles('immutable-baseline/Cargo.lock') }}
+      - name: Verify source revisions and host architecture
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ steps.revision.outputs.sha }}
+        run: |
+          test "$(git -C immutable-baseline rev-parse HEAD)" = "$EXPECTED_SHA"
+          test "$RUNNER_ARCH" = X64
       - name: Install Linux build tools
         if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake libclang-dev
+      - name: Locate MSVC compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake libclang-dev
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $install = & $vswhere -latest -products '*' -property installationPath
+          $compiler = Get-ChildItem (Join-Path $install 'VC\Tools\MSVC') -Recurse -Filter cl.exe |
+            Where-Object { $_.FullName -match 'Hostx64\\x64\\cl\.exe$' } |
+            Select-Object -First 1
+          if (-not $compiler) { throw 'x64 MSVC compiler not found' }
+          "RECARVE_MSVC_CL=$($compiler.FullName)" >> $env:GITHUB_ENV
       - name: Locate Windows libclang
         if: runner.os == 'Windows'
         shell: pwsh
@@ -90,58 +109,113 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: echo "LIBCLANG_PATH=$(dirname "$(xcrun --find clang)")/../lib" >> "$GITHUB_ENV"
-      - name: Build locked release
-        run: cargo build --release --locked
-      - name: Record binary identity
+      - name: Build release baseline from immutable checkout
+        run: cargo build --manifest-path immutable-baseline/Cargo.toml --release --locked --target-dir target/baseline
+      - name: Record baseline binary and build metadata
         shell: bash
         env:
-          BINARY_PATH: ${{ matrix.binary }}
-          RUNTIME_SHA: ${{ steps.revision.outputs.sha }}
+          BASELINE_SHA: ${{ steps.revision.outputs.sha }}
           HOST_NAME: ${{ matrix.host }}
-          CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
         run: |
-          mkdir -p build-evidence
-          cp "$BINARY_PATH" build-evidence/
           python - <<'PY'
-          import hashlib, json, os, pathlib, platform, subprocess
-          binary = pathlib.Path(os.environ['BINARY_PATH'])
-          def digest(path):
-              return hashlib.sha256(path.read_bytes()).hexdigest()
-          def version(*args):
-              return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT).strip()
-          if os.name == 'nt':
-              c_compiler = os.environ.get('CC', 'MSVC cl.exe')
-              target = version('rustc', '--print', 'host-tuple')
-          elif platform.system() == 'Darwin':
-              clang = subprocess.check_output(['xcrun', '--find', 'clang'], text=True).strip()
-              c_compiler = version(clang, '--version').splitlines()[0]
-              target = version('rustc', '--print', 'host-tuple')
-          else:
-              c_compiler = version('cc', '--version').splitlines()[0]
-              target = version('rustc', '--print', 'host-tuple')
-          info = {
-              'source_sha': os.environ['RUNTIME_SHA'],
-              'binary_filename': binary.name,
-              'binary_sha256': digest(binary),
-              'lockfile_sha256': digest(pathlib.Path('Cargo.lock')),
-              'rustc_version': version('rustc', '--version', '--verbose'),
-              'c_compiler_version': c_compiler,
-              'target_triple': target,
-              'cargo_version': version('cargo', '--version'),
-              'build_command': ['cargo', 'build', '--release', '--locked'],
-              'host': os.environ['HOST_NAME'],
-              'os_version': platform.platform(),
-              'runner_image_version': os.environ.get('ImageVersion'),
-              'cargo_download_cache_hit': os.environ.get('CACHE_HIT') == 'true',
-          }
-          pathlib.Path('build-evidence/metadata.json').write_text(json.dumps(info, indent=2) + '\n', encoding='utf-8')
-          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
-              summary.write('### Build preparation\n\n```json\n' + json.dumps(info, indent=2) + '\n```\n')
-              summary.write('\nBenchmark calibration and acceptance measurements are not implemented yet.\n')
+          import hashlib,json,os,pathlib,platform,subprocess
+          binary=pathlib.Path('target/baseline/release/recarve.exe' if os.name=='nt' else 'target/baseline/release/recarve')
+          def digest(p): return hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
+          def version(*a): return subprocess.check_output(a,text=True,stderr=subprocess.STDOUT).strip()
+          if os.name=='nt':
+              result=subprocess.run([os.environ['RECARVE_MSVC_CL']],capture_output=True,text=True,check=False); cc=next((line.strip() for line in (result.stdout+result.stderr).splitlines() if 'Compiler Version' in line),'MSVC compiler version unavailable')
+          elif platform.system()=='Darwin':
+              clang=subprocess.check_output(['xcrun','--find','clang'],text=True).strip(); cc=version(clang,'--version').splitlines()[0]
+          else: cc=version('cc','--version').splitlines()[0]
+          meta={'source_sha':os.environ['BASELINE_SHA'],'binary_filename':binary.name,'binary_sha256':digest(binary),
+                'lockfile_sha256':digest('immutable-baseline/Cargo.lock'),'rustc_version':version('rustc','--version','--verbose'),
+                'c_compiler_version':cc,'target_triple':next(line.split(': ',1)[1] for line in version('rustc','-vV').splitlines() if line.startswith('host: ')),
+                'cargo_version':version('cargo','--version'),'build_command':['cargo','build','--release','--locked'],
+                'host':os.environ['HOST_NAME'],'os_version':platform.platform(),
+                'runner_image_version':os.environ.get('ImageVersion',os.environ.get('ImageOS'))}
+          pathlib.Path('baseline').mkdir(exist_ok=True)
+          pathlib.Path('baseline/metadata.json').write_text(json.dumps(meta,indent=2)+'\n',encoding='utf-8')
+          destination=pathlib.Path('baseline')/binary.name
+          destination.write_bytes(binary.read_bytes())
+          if os.name!='nt': destination.chmod(destination.stat().st_mode|0o111)
           PY
-      - name: Upload binary and identity
-        uses: actions/upload-artifact@v4
+      - name: Verify pinned jq release downloads and prepare fixtures
+        shell: bash
+        env:
+          NATIVE_KEY: ${{ matrix.native_key }}
+        run: |
+          python - <<'PY'
+          import hashlib,json,pathlib,urllib.request
+          import os
+          m=json.load(open('benchmarks/jq/draft.json')); records=m['asset_records']; out=pathlib.Path('target/jq-benchmark/assets'); out.mkdir(parents=True,exist_ok=True)
+          for key in ('guest',os.environ['NATIVE_KEY']):
+              rec=records[key]; url=f"https://github.com/jqlang/jq/releases/download/jq-{m['jq_version']}/{rec['filename']}"
+              dest=out/rec['filename']; urllib.request.urlretrieve(url,dest)
+              actual=hashlib.sha256(dest.read_bytes()).hexdigest()
+              if actual != rec['sha256']: raise SystemExit(f"SHA-256 mismatch for {key}: {actual}")
+              if os.name != 'nt': dest.chmod(dest.stat().st_mode | 0o111)
+          PY
+          python benchmarks/jq/generate_inputs.py --manifest benchmarks/jq/draft.json --output target/jq-benchmark/inputs
+      - name: Run native and baseline calibration
+        id: calibration
+        shell: bash
+        env:
+          NATIVE_KEY: ${{ matrix.native_key }}
+          BASELINE_SHA: ${{ steps.revision.outputs.sha }}
+          HOST_KEY: ${{ matrix.host }}
+        run: |
+          set +e
+          mkdir -p target/jq-benchmark/calibration
+          python scripts/jq_benchmark.py calibrate \
+            --manifest benchmarks/jq/draft.json --inputs target/jq-benchmark/inputs \
+            --native "target/jq-benchmark/assets/$(python -c 'import json,os;print(json.load(open("benchmarks/jq/draft.json"))["asset_records"][os.environ["NATIVE_KEY"]]["filename"])')" \
+            --baseline "baseline/$(python -c 'import json,os;print("recarve.exe" if os.name=="nt" else "recarve")')" \
+            --guest "target/jq-benchmark/assets/$(python -c 'import json;print(json.load(open("benchmarks/jq/draft.json"))["asset_records"]["guest"]["filename"])')" \
+            --report "target/jq-benchmark/calibration/$HOST_KEY"
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          exit "$code"
+      - name: Write calibration summary
+        if: always()
+        shell: bash
+        env:
+          HOST_KEY: ${{ matrix.host }}
+          CALIBRATION_STATUS: ${{ steps.calibration.outcome }}
+          CALIBRATION_CODE: ${{ steps.calibration.outputs.exit_code }}
+        run: |
+          python - <<'PY'
+          import os,pathlib
+          import json
+          root=pathlib.Path('target/jq-benchmark/calibration')/os.environ['HOST_KEY']
+          files=sorted(p for p in root.rglob('*') if p.is_file()) if root.exists() else []
+          summary=pathlib.Path(os.environ['GITHUB_STEP_SUMMARY'])
+          with summary.open('a',encoding='utf-8') as f:
+              f.write(f"## Calibration: {os.environ['HOST_KEY']}\n\n")
+              f.write(f"- State: **{os.environ.get('CALIBRATION_STATUS','not run')}** (exit {os.environ.get('CALIBRATION_CODE','unknown')})\n")
+              f.write(f"- Report files retained: {len(files)}\n")
+              for p in files: f.write(f"- `{p.as_posix()}` ({p.stat().st_size} bytes)\n")
+              report=root/'calibration.json'
+              if report.is_file():
+                  try:
+                      data=json.loads(report.read_text(encoding='utf-8'))
+                      cases=data.get('cases',[])
+                      f.write(f"- Cases recorded: {len(cases)}\n")
+                      failed=[c for c in cases if c.get('correctness') != 'passed' or c.get('reason')]
+                      for case in failed:
+                          f.write(f"- `{case.get('case_id','unknown')}`: {case.get('reason') or case.get('correctness','unknown')}\n")
+                      if not failed: f.write('- No per-case calibration failures were recorded.\n')
+                  except Exception as error:
+                      f.write(f"- Could not parse partial calibration report: {error}\n")
+              else:
+                  f.write('- No report was produced; inspect setup and step logs.\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: jq-build-${{ matrix.host }}-${{ steps.revision.outputs.sha }}-attempt-${{ github.run_attempt }}
-          path: build-evidence/
-          if-no-files-found: error
+          name: jq-calibration-${{ matrix.host }}-${{ steps.revision.outputs.sha }}-attempt-${{ github.run_attempt }}
+          path: |
+            target/jq-benchmark/calibration/${{ matrix.host }}/
+            target/jq-benchmark/assets/
+            target/jq-benchmark/inputs/
+            baseline/
+          if-no-files-found: warn

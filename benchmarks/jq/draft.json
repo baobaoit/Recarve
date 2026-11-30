@@ -36,8 +36,8 @@
     ]
   },
   "toolchain_selection": {
-    "rust": "UNRESOLVED: rustc unavailable in implementation environment; pin exact GitHub Actions calibration version before freeze",
-    "c_compiler": "UNRESOLVED: record on each runner during calibration"
+    "rust": "1.90.0",
+    "c_compiler": "Record runner compiler identity in calibration evidence; Rust 1.90.0 is pinned across hosts."
   },
   "environment_allowlist": {
     "LC_ALL": "C",

@@ -33,6 +33,8 @@ python scripts/jq_benchmark.py freeze --manifest benchmarks/jq/draft.json --cali
 
 The draft is a calibration input prepared during implementation. Transfer reports from all three hosts to the freeze invocation. Expected result is all fifteen cases present, large native calibration medians >=1 second, baseline completion with correct results, feasible full-run budgets, and a frozen manifest identity. Commit the finalized manifest and generator. Only then begin runtime optimization and profiles. If calibration fails, retain failure evidence and resolve dataset/limit feasibility before freezing; do not discard categories.
 
+An exploratory Linux check with the verified jq 1.8.1 assets and the Recarve build from [run 46449429360](https://github.com/baobaoit/Recarve/actions/runs/46449429360) found that all six initial 10,000-record large inputs took 0.026–0.136 seconds in one native invocation each. All six guest invocations exhausted the draft limit of 20 million instructions. This check used the build-preparation artifact and redirected output to the null device, so it does not qualify as calibration evidence. Re-run with the pinned baseline and file-backed output before choosing draft sizes or limits.
+
 ## Collect paired batches
 
 Regenerate input files from the frozen manifest and verify hashes. For each batch, run all three executables sequentially on one runner with equivalent environment and output handling. Substitute CANDIDATE with the candidate executable path.

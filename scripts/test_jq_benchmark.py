@@ -57,6 +57,19 @@ class ManifestTests(unittest.TestCase):
         invalid["workload_cases"][0]["input_path"] = "../outside.json"
         self.assertTrue(any("safe relative path" in error for error in jq_benchmark.validate_manifest(invalid)))
 
+    def test_generator_revision_must_be_full_commit_and_startup_inventory_complete(self) -> None:
+        invalid = copy.deepcopy(self.manifest)
+        invalid["generator_revision"] = "not-a-revision"
+        invalid["workload_cases"] = [case for case in invalid["workload_cases"] if case["case_id"] != "startup-version"]
+        errors = jq_benchmark.validate_manifest(invalid)
+        self.assertTrue(any("generator_revision" in error for error in errors))
+        self.assertTrue(any("three startup cases" in error for error in errors))
+
+    def test_windows_native_args_must_be_string_array(self) -> None:
+        invalid = copy.deepcopy(self.manifest)
+        invalid["workload_cases"][0]["native_windows_args"] = ["--binary", 4]
+        self.assertTrue(any("native_windows_args" in error for error in jq_benchmark.validate_manifest(invalid)))
+
     def test_build_metadata_rejects_moving_or_incomplete_identity(self) -> None:
         metadata = {"source_sha": self.manifest["baseline_runtime"]["revision"], "binary_sha256": "a" * 64,
                     "lockfile_sha256": "b" * 64, "rustc_version": "rustc 1.90.0", "build_command": ["cargo"], "host": "linux"}
