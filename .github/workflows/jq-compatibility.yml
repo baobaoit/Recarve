@@ -175,6 +175,8 @@ jobs:
         run: cargo build --release --locked
       - name: Run the same release suites through Recarve
         id: collect
+        env:
+          RECARVE_INSTRUCTION_LIMIT: '200000000'
         run: python scripts/jq_compat.py collect --source jq-source --binary baseline/jq-release/jq-macos-arm64 --recarve ${{ matrix.binary }} --report target-report
       - name: Upload target logs and results
         id: upload

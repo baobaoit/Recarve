@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::{env, ffi::OsString, num::NonZeroUsize};
 
 use object::{
     Endianness, NameOrOrdinal, Object, ObjectKind, macho,
@@ -21,9 +21,19 @@ pub(crate) const STACK_ADDRESS: u64 = 0x7fff_0000_0000;
 pub(crate) const STACK_SIZE: u64 = 64 * 1024;
 const RETURN_ADDRESS: u64 = STACK_ADDRESS - PAGE_SIZE;
 const MAX_IMAGE_SIZE: u64 = 256 * 1024 * 1024;
-const INSTRUCTION_LIMIT: usize = 20_000_000;
+const DEFAULT_INSTRUCTION_LIMIT: usize = 20_000_000;
 
 pub fn run(bytes: &[u8], args: &[OsString]) -> Result<u8, MachOError> {
+    let instruction_limit = match env::var("RECARVE_INSTRUCTION_LIMIT") {
+        Ok(value) => value
+            .parse::<NonZeroUsize>()
+            .map_err(|_| "RECARVE_INSTRUCTION_LIMIT must be a positive integer")?
+            .get(),
+        Err(env::VarError::NotPresent) => DEFAULT_INSTRUCTION_LIMIT,
+        Err(env::VarError::NotUnicode(_)) => {
+            return Err("RECARVE_INSTRUCTION_LIMIT must be a positive integer".into());
+        }
+    };
     let (image, _) = arm64_image(bytes)?;
     let endian = image.endian();
     if image.kind() != ObjectKind::Executable
@@ -215,7 +225,7 @@ pub fn run(bytes: &[u8], args: &[OsString]) -> Result<u8, MachOError> {
     ] {
         cpu.reg_write(register, value).map_err(unicorn_error)?;
     }
-    let status = match call_guest(&mut cpu, pc, "LC_MAIN")? {
+    let status = match call_guest(&mut cpu, pc, "LC_MAIN", instruction_limit)? {
         Some(Termination::Immediate(status)) => return Ok(status),
         Some(Termination::Normal(status)) => status,
         None => cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)? as u8,
@@ -224,7 +234,7 @@ pub fn run(bytes: &[u8], args: &[OsString]) -> Result<u8, MachOError> {
         let Some(callback) = cpu.get_data_mut().exit_callbacks.pop() else {
             return Ok(status);
         };
-        match call_guest(&mut cpu, callback, "atexit callback")? {
+        match call_guest(&mut cpu, callback, "atexit callback", instruction_limit)? {
             Some(Termination::Immediate(status)) => return Ok(status),
             Some(Termination::Normal(_)) => {
                 return Err("exit called from an atexit callback".into());
@@ -243,10 +253,11 @@ fn call_guest(
     cpu: &mut Unicorn<'_, RuntimeData>,
     pc: u64,
     context: &str,
+    instruction_limit: usize,
 ) -> Result<Option<Termination>, MachOError> {
     cpu.reg_write(RegisterARM64::LR, RETURN_ADDRESS)
         .map_err(unicorn_error)?;
-    let outcome = cpu.emu_start(pc, RETURN_ADDRESS, 0, INSTRUCTION_LIMIT);
+    let outcome = cpu.emu_start(pc, RETURN_ADDRESS, 0, instruction_limit);
     if let Some(error) = cpu.get_data_mut().bridge_error.take() {
         return Err(error.into());
     }
@@ -255,7 +266,7 @@ fn call_guest(
         return Ok(Some(termination));
     }
     if cpu.reg_read(RegisterARM64::PC).map_err(unicorn_error)? != RETURN_ADDRESS {
-        return Err(format!("{context} did not return within the instruction limit").into());
+        return Err(format!("{context} did not return within the instruction limit ({instruction_limit} guest instructions)").into());
     }
     Ok(None)
 }
