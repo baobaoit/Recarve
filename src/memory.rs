@@ -9,6 +9,23 @@ use crate::{PAGE_SIZE, libsystem::RuntimeData, unicorn_error};
 const CHUNK: usize = PAGE_SIZE as usize;
 const MAX_RANGE: u64 = 64 * 1024 * 1024;
 
+pub fn string_span(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let input = cpu.reg_read(X0).map_err(unicorn_error)?;
+    let accept = cpu.reg_read(X1).map_err(unicorn_error)?;
+    let mut accepted = [false; 256];
+    for byte in read_string(cpu, accept)?
+        .into_iter()
+        .take_while(|&byte| byte != 0)
+    {
+        accepted[usize::from(byte)] = true;
+    }
+    let count = read_string(cpu, input)?
+        .into_iter()
+        .take_while(|&byte| accepted[usize::from(byte)])
+        .count();
+    cpu.reg_write(X0, count as u64).map_err(unicorn_error)
+}
+
 pub fn copy(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let dest = cpu.reg_read(X0).map_err(unicorn_error)?;
     let src = cpu.reg_read(X1).map_err(unicorn_error)?;

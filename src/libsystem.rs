@@ -1,4 +1,8 @@
-use std::io::{self, IsTerminal, Read, Write};
+use std::{
+    collections::BTreeMap,
+    io::{self, IsTerminal, Read, Write},
+    sync::Arc,
+};
 
 use unicorn_engine::{RegisterARM64, Unicorn, unicorn_const::Prot};
 
@@ -90,7 +94,8 @@ const PTHREAD_CREATE_ADDRESS: u64 = LOCALTIME_R_ADDRESS + 4;
 const PTHREAD_JOIN_ADDRESS: u64 = PTHREAD_CREATE_ADDRESS + 4;
 pub(crate) const TIME_ZONE_BASE: u64 = WRITE_ADDRESS + 0xe00;
 const TIMEGM_ADDRESS: u64 = PTHREAD_JOIN_ADDRESS + 4;
-pub(crate) const MATH_BASE: u64 = TIMEGM_ADDRESS + 4;
+const STRSPN_ADDRESS: u64 = TIMEGM_ADDRESS + 4;
+pub(crate) const MATH_BASE: u64 = STRSPN_ADDRESS + 4;
 pub(crate) const STDIN_SLOT: u64 = WRITE_ADDRESS - PAGE_SIZE;
 const STDOUT_SLOT: u64 = STDIN_SLOT + 8;
 const STDIN_FILE: u64 = STDOUT_SLOT + 8;
@@ -103,6 +108,7 @@ const MAX_IO: usize = 1024 * 1024;
 
 #[derive(Default)]
 pub struct RuntimeData {
+    bridges: BTreeMap<u64, Arc<dyn Fn(&mut Unicorn<'_, RuntimeData>) -> Result<(), String>>>,
     random_seed: Option<u32>,
     qsort: Option<QsortState>,
     pub bridge_error: Option<String>,
@@ -170,6 +176,7 @@ pub fn symbol_address(name: &[u8]) -> Option<u64> {
         b"_strftime" => Some(STRFTIME_ADDRESS),
         b"_mktime" => Some(MKTIME_ADDRESS),
         b"_timegm" => Some(TIMEGM_ADDRESS),
+        b"_strspn" => Some(STRSPN_ADDRESS),
         b"_gmtime_r" => Some(GMTIME_R_ADDRESS),
         b"_localtime_r" => Some(LOCALTIME_R_ADDRESS),
         b"_pthread_create" => Some(PTHREAD_CREATE_ADDRESS),
@@ -265,7 +272,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
     cpu.mem_map(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
-    let bridges: [(u64, Bridge); 81] = [
+    let bridges: [(u64, Bridge); 82] = [
         (OPEN_ADDRESS, crate::files::open),
         (FOPEN_ADDRESS, crate::files::fopen),
         (FDOPEN_ADDRESS, crate::files::fdopen),
@@ -282,6 +289,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         (STRFTIME_ADDRESS, crate::time::strftime),
         (MKTIME_ADDRESS, crate::time::mktime),
         (TIMEGM_ADDRESS, crate::time::timegm),
+        (STRSPN_ADDRESS, memory::string_span),
         (GMTIME_R_ADDRESS, crate::time::gmtime_r),
         (LOCALTIME_R_ADDRESS, crate::time::localtime_r),
         (PTHREAD_CREATE_ADDRESS, crate::threads::create),
@@ -354,6 +362,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     install_qsort_return(cpu)?;
     crate::time::install(cpu)?;
     math::install(cpu)?;
+    install_bridge_dispatch(cpu)?;
     crate::threads::install(cpu, WRITE_ADDRESS + 0xf00)?;
     cpu.mem_protect(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::EXEC)
         .map_err(unicorn_error)?;
@@ -369,12 +378,24 @@ where
     F: Fn(&mut Unicorn<'_, RuntimeData>) -> Result<(), String> + 'static,
 {
     cpu.mem_write(address, &ARM64_RET).map_err(unicorn_error)?;
-    cpu.add_code_hook(address, address, move |cpu, _, _| {
-        if let Err(error) = bridge(cpu) {
-            cpu.get_data_mut().bridge_error = Some(error);
-            let _ = cpu.emu_stop();
-        }
-    })
+    cpu.get_data_mut().bridges.insert(address, Arc::new(bridge));
+    Ok(())
+}
+
+fn install_bridge_dispatch(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    cpu.add_code_hook(
+        WRITE_ADDRESS,
+        WRITE_ADDRESS + PAGE_SIZE - 1,
+        |cpu, address, _| {
+            let Some(bridge) = cpu.get_data().bridges.get(&address).cloned() else {
+                return;
+            };
+            if let Err(error) = bridge(cpu) {
+                cpu.get_data_mut().bridge_error = Some(error);
+                let _ = cpu.emu_stop();
+            }
+        },
+    )
     .map_err(unicorn_error)?;
     Ok(())
 }
@@ -382,13 +403,9 @@ where
 fn install_qsort_return(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     cpu.mem_write(QSORT_RETURN_ADDRESS, &ARM64_RET)
         .map_err(unicorn_error)?;
-    cpu.add_code_hook(QSORT_RETURN_ADDRESS, QSORT_RETURN_ADDRESS, |cpu, _, _| {
-        if let Err(error) = qsort_return(cpu) {
-            cpu.get_data_mut().bridge_error = Some(error);
-            let _ = cpu.emu_stop();
-        }
-    })
-    .map_err(unicorn_error)?;
+    cpu.get_data_mut()
+        .bridges
+        .insert(QSORT_RETURN_ADDRESS, Arc::new(qsort_return));
     Ok(())
 }
 

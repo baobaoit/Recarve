@@ -36,7 +36,22 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     cpu.mem_map(ENVIRON_ADDRESS, CAPACITY, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
     cpu.mem_write(ENVIRON_ADDRESS, &TABLE_ADDRESS.to_le_bytes())
-        .map_err(unicorn_error)
+        .map_err(unicorn_error)?;
+    let environment = Environment {
+        entries: std::env::var("RECARVE_GUEST_ENV")
+            .unwrap_or_default()
+            .split(',')
+            .filter(|name| !name.is_empty() && !name.contains(['=', '\0']))
+            .filter_map(|name| {
+                let value = std::env::var_os(name)?;
+                Some(Entry {
+                    name: name.as_bytes().to_vec(),
+                    value: value.as_encoded_bytes().to_vec(),
+                })
+            })
+            .collect(),
+    };
+    publish(cpu, environment)
 }
 
 pub fn getenv(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
