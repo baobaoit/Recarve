@@ -1027,6 +1027,54 @@ jobs:
             "$RUNNER_TEMP/putchar.c" -o reference/putchar
           reference/putchar > reference/putchar-output.bin
 
+      - name: Capture native strptime behavior
+        id: step_29_capture_native_strptime_behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/strptime.c" <<'C'
+          #define _DARWIN_C_SOURCE
+          #include <stddef.h>
+          #include <string.h>
+          #include <time.h>
+          #include <unistd.h>
+
+          static char *(*volatile guest_strptime)(const char *, const char *, struct tm *) = strptime;
+          static ssize_t (*volatile guest_write)(int, const void *, size_t) = write;
+
+          int main(void) {
+              if (sizeof(struct tm) != 56 || offsetof(struct tm, tm_gmtoff) != 40 ||
+                  offsetof(struct tm, tm_zone) != 48)
+                  return 2;
+
+              char iso[] = "2038-01-19T03:14:08Ztail";
+              struct tm parsed;
+              memset(&parsed, 0xa5, sizeof(parsed));
+              char *next = guest_strptime(iso, "%Y-%m-%dT%H:%M:%SZ", &parsed);
+              if (next != iso + 20 || parsed.tm_year != 138 || parsed.tm_mon != 0 ||
+                  parsed.tm_mday != 19 || parsed.tm_hour != 3 || parsed.tm_min != 14 ||
+                  parsed.tm_sec != 8)
+                  return 3;
+
+              char named[] = "Tue 30 Jun 2015 at 14:39:02!";
+              memset(&parsed, 0xa5, sizeof(parsed));
+              next = guest_strptime(named, "%a %d %b %Y at %H:%M:%S", &parsed);
+              if (!next || *next != '!' || parsed.tm_wday != 2 || parsed.tm_mday != 30 ||
+                  parsed.tm_mon != 5 || parsed.tm_year != 115 || parsed.tm_hour != 14 ||
+                  parsed.tm_min != 39 || parsed.tm_sec != 2)
+                  return 4;
+
+              char malformed[] = "2038/01/19";
+              if (guest_strptime(malformed, "%Y-%m-%d", &parsed) != NULL)
+                  return 5;
+              return guest_write(STDOUT_FILENO, "strptime ok\n", 12) == 12 ? 0 : 6;
+          }
+          C
+          clang -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains \
+            "$RUNNER_TEMP/strptime.c" -o reference/strptime
+          reference/strptime > reference/strptime-output.txt
+          printf 'strptime ok\n' | cmp - reference/strptime-output.txt
+
       - name: Capture native dirname behavior
         id: step_19_capture_native_dirname_behavior
         shell: bash
@@ -1495,6 +1543,14 @@ jobs:
           target/debug/recarve run reference/putchar > putchar-output.bin
           cmp reference/putchar-output.bin putchar-output.bin
           target/debug/recarve run reference/putchar error > /dev/full
+
+      - name: Compare Darwin strptime behavior
+        id: step_29_compare_darwin_strptime_behavior
+        shell: bash
+        run: |
+          set -euo pipefail
+          target/debug/recarve run reference/strptime > strptime-output.txt
+          cmp reference/strptime-output.txt strptime-output.txt
 
       - name: Compare Darwin environment behavior
         id: step_22_compare_darwin_environment_behavior

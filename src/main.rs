@@ -15,6 +15,7 @@ mod number;
 mod path;
 mod process;
 mod threads;
+mod time;
 
 use object::{Architecture, BinaryFormat, Object, ObjectKind, ObjectSection};
 use unicorn_engine::{

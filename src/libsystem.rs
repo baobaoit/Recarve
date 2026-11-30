@@ -81,7 +81,8 @@ const STRERROR_ADDRESS: u64 = PUTCHAR_ADDRESS + 4;
 const PERROR_ADDRESS: u64 = STRERROR_ADDRESS + 4;
 const QSORT_ADDRESS: u64 = PERROR_ADDRESS + 4;
 const QSORT_RETURN_ADDRESS: u64 = QSORT_ADDRESS + 4;
-pub(crate) const MATH_BASE: u64 = QSORT_RETURN_ADDRESS + 4;
+const STRPTIME_ADDRESS: u64 = QSORT_RETURN_ADDRESS + 4;
+pub(crate) const MATH_BASE: u64 = STRPTIME_ADDRESS + 4;
 pub(crate) const STDIN_SLOT: u64 = WRITE_ADDRESS - PAGE_SIZE;
 const STDOUT_SLOT: u64 = STDIN_SLOT + 8;
 const STDIN_FILE: u64 = STDOUT_SLOT + 8;
@@ -157,6 +158,7 @@ pub fn symbol_address(name: &[u8]) -> Option<u64> {
         b"_strerror" => Some(STRERROR_ADDRESS),
         b"_perror" => Some(PERROR_ADDRESS),
         b"_qsort" => Some(QSORT_ADDRESS),
+        b"_strptime" => Some(STRPTIME_ADDRESS),
         b"_read" => Some(READ_ADDRESS),
         b"_write" => Some(WRITE_ADDRESS),
         b"_getc" => Some(GETC_ADDRESS),
@@ -248,7 +250,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
     cpu.mem_map(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
-    let bridges: [(u64, Bridge); 73] = [
+    let bridges: [(u64, Bridge); 74] = [
         (OPEN_ADDRESS, crate::files::open),
         (FOPEN_ADDRESS, crate::files::fopen),
         (FDOPEN_ADDRESS, crate::files::fdopen),
@@ -261,6 +263,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         (STRERROR_ADDRESS, strerror),
         (PERROR_ADDRESS, perror),
         (QSORT_ADDRESS, qsort),
+        (STRPTIME_ADDRESS, crate::time::strptime),
         (FPRINTF_ADDRESS, crate::format::fprintf),
         (PRINTF_ADDRESS, crate::format::printf),
         (FCLOSE_ADDRESS, fclose),
