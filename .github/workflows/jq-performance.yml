@@ -1,10 +1,6 @@
 name: jq performance calibration
 
 on:
-  # The first calibration is intentionally triggered by the tooling push to
-  # test. The runtime itself is always built from draft.json's immutable SHA.
-  push:
-    branches: [test]
   workflow_dispatch:
     inputs:
       baseline_ref:
