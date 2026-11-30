@@ -794,7 +794,6 @@ fn srand(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     Ok(())
 }
 
-
 fn strncpy(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let destination = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)?;
     let source = cpu.reg_read(RegisterARM64::X1).map_err(unicorn_error)?;
@@ -809,7 +808,9 @@ fn strncpy(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         let byte = if terminated {
             0
         } else {
-            let address = source.checked_add(offset).ok_or("_strncpy source address overflows")?;
+            let address = source
+                .checked_add(offset)
+                .ok_or("_strncpy source address overflows")?;
             let byte = memory::read_byte(cpu, address)?;
             terminated = byte == 0;
             byte
@@ -819,7 +820,8 @@ fn strncpy(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     if count != 0 {
         cpu.mem_write(destination, &bytes).map_err(unicorn_error)?;
     }
-    cpu.reg_write(RegisterARM64::X0, destination).map_err(unicorn_error)
+    cpu.reg_write(RegisterARM64::X0, destination)
+        .map_err(unicorn_error)
 }
 
 fn putchar(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
@@ -827,7 +829,11 @@ fn putchar(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let (written, failed) = Output::Stdout.write_stdio(cpu, &[byte])?;
     cpu.reg_write(
         RegisterARM64::X0,
-        if failed || written != 1 { u64::from(u32::MAX) } else { u64::from(byte) },
+        if failed || written != 1 {
+            u64::from(u32::MAX)
+        } else {
+            u64::from(byte)
+        },
     )
     .map_err(unicorn_error)
 }
@@ -840,8 +846,10 @@ fn strerror(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         return cpu.reg_write(RegisterARM64::X0, 0).map_err(unicorn_error);
     }
     cpu.mem_write(address, &message).map_err(unicorn_error)?;
-    cpu.mem_write(address + message.len() as u64, &[0]).map_err(unicorn_error)?;
-    cpu.reg_write(RegisterARM64::X0, address).map_err(unicorn_error)
+    cpu.mem_write(address + message.len() as u64, &[0])
+        .map_err(unicorn_error)?;
+    cpu.reg_write(RegisterARM64::X0, address)
+        .map_err(unicorn_error)
 }
 
 fn perror(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
