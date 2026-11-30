@@ -1,3 +1,6 @@
+#[cfg(unix)]
+use std::ffi::{CStr, CString};
+
 use unicorn_engine::{
     RegisterARM64::{X0, X1, X2},
     Unicorn,
@@ -55,7 +58,8 @@ pub fn strptime(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let format = expand_format(&format[..format.len() - 1]);
 
     let mut parsed = ParsedTime::default();
-    let consumed = parse(input, &format, &mut parsed);
+    let names = localized_names(cpu.get_data().environment.time_locale());
+    let consumed = parse_with_names(input, &format, &mut parsed, names.as_ref());
     if parsed.twelve_hour_clock
         && let (Some(hour), Some(is_pm)) = (parsed.hour, parsed.meridiem)
     {
@@ -535,7 +539,17 @@ const MONTH_NAMES: [&str; 12] = [
     "December",
 ];
 
+#[cfg(test)]
 fn parse(input: &[u8], format: &[u8], parsed: &mut ParsedTime) -> Option<usize> {
+    parse_with_names(input, format, parsed, None)
+}
+
+fn parse_with_names(
+    input: &[u8],
+    format: &[u8],
+    parsed: &mut ParsedTime,
+    localized: Option<&LocalizedNames>,
+) -> Option<usize> {
     let mut input_index = 0;
     let mut format_index = 0;
 
@@ -645,12 +659,18 @@ fn parse(input: &[u8], format: &[u8], parsed: &mut ParsedTime) -> Option<usize> 
                 input_index = next;
             }
             b'a' | b'A' => {
-                let (number, next) = name(input, input_index, &WEEKDAYS)?;
+                let (number, next) = match localized {
+                    Some(names) => localized_name(input, input_index, &names.weekdays),
+                    None => name(input, input_index, &WEEKDAYS),
+                }?;
                 parsed.week_day = Some(number as i32);
                 input_index = next;
             }
             b'b' | b'B' | b'h' => {
-                let (number, next) = name(input, input_index, &MONTHS)?;
+                let (number, next) = match localized {
+                    Some(names) => localized_name(input, input_index, &names.months),
+                    None => name(input, input_index, &MONTHS),
+                }?;
                 parsed.month = Some(number as i32);
                 input_index = next;
             }
@@ -731,12 +751,126 @@ fn name(input: &[u8], index: usize, names: &[(&str, usize)]) -> Option<(usize, u
     names
         .iter()
         .filter_map(|(candidate, value)| {
-            input
-                .get(index..index.checked_add(candidate.len())?)
-                .filter(|slice| slice.eq_ignore_ascii_case(candidate.as_bytes()))
-                .map(|_| (*value, index + candidate.len()))
+            name_prefix_end(input, index, candidate.as_bytes()).map(|end| (*value, end))
         })
         .max_by_key(|(_, end)| *end)
+}
+
+fn localized_name(
+    input: &[u8],
+    index: usize,
+    names: &[(Vec<u8>, usize)],
+) -> Option<(usize, usize)> {
+    names
+        .iter()
+        .filter_map(|(candidate, value)| {
+            name_prefix_end(input, index, candidate).map(|end| (*value, end))
+        })
+        .max_by_key(|(_, end)| *end)
+}
+
+fn name_prefix_end(input: &[u8], index: usize, candidate: &[u8]) -> Option<usize> {
+    let remainder = input.get(index..)?;
+    if remainder
+        .get(..candidate.len())
+        .is_some_and(|slice| slice.eq_ignore_ascii_case(candidate))
+    {
+        return Some(index + candidate.len());
+    }
+
+    let input_text = std::str::from_utf8(remainder).ok()?;
+    let candidate_text = std::str::from_utf8(candidate).ok()?;
+    let target: String = candidate_text
+        .chars()
+        .flat_map(char::to_lowercase)
+        .collect();
+    let mut folded = String::new();
+    for (offset, character) in input_text.char_indices() {
+        folded.extend(character.to_lowercase());
+        if folded == target {
+            return Some(index + offset + character.len_utf8());
+        }
+        if !target.starts_with(&folded) {
+            return None;
+        }
+    }
+    None
+}
+
+struct LocalizedNames {
+    weekdays: Vec<(Vec<u8>, usize)>,
+    months: Vec<(Vec<u8>, usize)>,
+}
+
+#[cfg(unix)]
+fn localized_names(locale_name: &[u8]) -> Option<LocalizedNames> {
+    if locale_name.is_empty() || locale_name.eq_ignore_ascii_case(b"C") || locale_name == b"POSIX" {
+        return None;
+    }
+    let locale_name = CString::new(locale_name).ok()?;
+    // Locale objects keep this lookup independent of process-global setlocale state.
+    let locale = unsafe {
+        libc::newlocale(
+            libc::LC_TIME_MASK,
+            locale_name.as_ptr(),
+            std::ptr::null_mut(),
+        )
+    };
+    if locale.is_null() {
+        return None;
+    }
+
+    let mut weekdays = Vec::with_capacity(14);
+    let mut months = Vec::with_capacity(24);
+    for day in 0..7 {
+        if let Some(name) = format_locale_name(locale, b"%A\0", day, 0) {
+            weekdays.push((name, day));
+        }
+        if let Some(name) = format_locale_name(locale, b"%a\0", day, 0) {
+            weekdays.push((name, day));
+        }
+    }
+    for month in 0..12 {
+        if let Some(name) = format_locale_name(locale, b"%B\0", 0, month) {
+            months.push((name, month));
+        }
+        if let Some(name) = format_locale_name(locale, b"%b\0", 0, month) {
+            months.push((name, month));
+        }
+    }
+    unsafe { libc::freelocale(locale) };
+    (!weekdays.is_empty() && !months.is_empty()).then_some(LocalizedNames { weekdays, months })
+}
+
+#[cfg(not(unix))]
+fn localized_names(_locale_name: &[u8]) -> Option<LocalizedNames> {
+    None
+}
+
+#[cfg(unix)]
+fn format_locale_name(
+    locale: libc::locale_t,
+    format: &[u8],
+    weekday: usize,
+    month: usize,
+) -> Option<Vec<u8>> {
+    let format = CStr::from_bytes_with_nul(format).ok()?;
+    let mut time: libc::tm = unsafe { std::mem::zeroed() };
+    time.tm_wday = weekday as _;
+    time.tm_mon = month as _;
+    let mut buffer = [0 as libc::c_char; 128];
+    let length = unsafe {
+        libc::strftime_l(
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            format.as_ptr(),
+            &time,
+            locale,
+        )
+    };
+    (length > 0).then(|| unsafe {
+        std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), length).to_vec()
+    })
 }
 
 fn meridiem(input: &[u8], index: usize) -> Option<(bool, usize)> {

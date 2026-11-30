@@ -231,6 +231,7 @@ name = "recarve"
 version = "0.1.0"
 dependencies = [
  "getrandom",
+ "libc",
  "libm",
  "object",
  "unicorn-engine",

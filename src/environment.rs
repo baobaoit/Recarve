@@ -32,6 +32,23 @@ impl Entry {
     }
 }
 
+impl Environment {
+    pub fn get(&self, name: &[u8]) -> Option<&[u8]> {
+        self.entries
+            .iter()
+            .find(|entry| entry.name == name)
+            .map(|entry| entry.value.as_slice())
+    }
+
+    pub fn time_locale(&self) -> &[u8] {
+        [b"LC_ALL".as_slice(), b"LC_TIME", b"LANG"]
+            .into_iter()
+            .filter_map(|name| self.get(name))
+            .find(|value| !value.is_empty())
+            .unwrap_or(b"C")
+    }
+}
+
 pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     cpu.mem_map(ENVIRON_ADDRESS, CAPACITY, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;

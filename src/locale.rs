@@ -84,7 +84,8 @@ pub fn set_locale(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let category = cpu.reg_read(X0).map_err(unicorn_error)? as u32;
     let name = cpu.reg_read(X1).map_err(unicorn_error)?;
     // LC_ALL, LC_COLLATE, LC_CTYPE, LC_MONETARY, LC_NUMERIC, LC_TIME, LC_MESSAGES.
-    // The guest environment is empty and only the C locale is available.
+    // This bridge currently models only C/POSIX. strptime reads localized names
+    // from the allowlisted LC_TIME environment values.
     if category > 6 {
         errno::set(cpu, errno::EINVAL)?;
         return cpu.reg_write(X0, 0).map_err(unicorn_error);
