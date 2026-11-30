@@ -35,6 +35,8 @@ The draft is a calibration input prepared during implementation. Transfer report
 
 An exploratory Linux check with the verified jq 1.8.1 assets and the Recarve build from [run 46449429360](https://github.com/baobaoit/Recarve/actions/runs/46449429360) found that all six initial 10,000-record large inputs took 0.026–0.136 seconds in one native invocation each. All six guest invocations exhausted the draft limit of 20 million instructions. This check used the build-preparation artifact and redirected output to the null device, so it does not qualify as calibration evidence. Re-run with the pinned baseline and file-backed output before choosing draft sizes or limits.
 
+In a separate exploratory Linux run, increasing only the filter workload to 400,000 records took 1.132 seconds natively with file-backed output, but the guest still exhausted 20 million instructions. At 10,000 records and a diagnostic cap of three billion instructions, the guest filter took 10.456 seconds. An increase in record count alone is therefore insufficient under the current cap. These observations are diagnostic only. The committed draft and its limits were left intact for cross-host calibration.
+
 ## Collect paired batches
 
 Regenerate input files from the frozen manifest and verify hashes. For each batch, run all three executables sequentially on one runner with equivalent environment and output handling. Substitute CANDIDATE with the candidate executable path.

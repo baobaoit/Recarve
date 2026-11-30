@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import jq_benchmark
 
@@ -22,6 +23,13 @@ class ManifestTests(unittest.TestCase):
 
     def test_draft_has_required_coverage(self) -> None:
         self.assertEqual([], jq_benchmark.validate_manifest(self.manifest))
+
+    def test_windows_native_version_sets_binary_mode_before_early_exit(self) -> None:
+        case = next(c for c in self.manifest["workload_cases"] if c["case_id"] == "startup-version")
+        executable, guest, fixture = (Path(name) for name in ("jq.exe", "jq-macos-arm64", "fixture"))
+        with mock.patch.object(jq_benchmark.os, "name", "nt"):
+            command = jq_benchmark._command("native", executable, guest, case, fixture)
+        self.assertEqual(["jq.exe", "--binary", "--version"], command)
 
     def test_canonical_hash_ignores_object_key_order(self) -> None:
         reordered = dict(reversed(list(self.manifest.items())))

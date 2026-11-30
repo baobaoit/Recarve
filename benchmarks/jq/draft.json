@@ -91,7 +91,9 @@
       "jq_args": [
         "--version"
       ],
-      "native_windows_args": [],
+      "native_windows_args": [
+        "--binary"
+      ],
       "generator": {
         "seed": 0,
         "record_count": 0,
@@ -117,7 +119,9 @@
         "-n",
         "2 + 3"
       ],
-      "native_windows_args": [],
+      "native_windows_args": [
+        "--binary"
+      ],
       "generator": {
         "seed": 0,
         "record_count": 0,
@@ -143,7 +147,9 @@
         "-c",
         ".a"
       ],
-      "native_windows_args": [],
+      "native_windows_args": [
+        "--binary"
+      ],
       "generator": {
         "seed": 0,
         "record_count": 0,

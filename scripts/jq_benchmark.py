@@ -320,7 +320,7 @@ def _load_manifest(path: Path, frozen: bool = False) -> dict:
 def _command(role: str, executable: Path, guest: Path, case: dict, input_path: Path) -> list[str]:
     args = list(case["jq_args"])
     if role == "native" and os.name == "nt":
-        args.extend(case.get("native_windows_args", []))
+        args[:0] = case.get("native_windows_args", [])
     if case["input_mode"] == "file":
         args.append(input_path.name)
     if role == "native":
@@ -445,8 +445,8 @@ def calibrate(args: argparse.Namespace) -> int:
         samples.append({"case_id": case["case_id"], "native": native_result, "baseline": base_result,
             "native_runs": native_runs,
             "correctness": "passed" if correct else "failed", "reason": reason,
-            "native_stdout": str(native_out.relative_to(report)), "native_stderr": str(native_err.relative_to(report)),
-            "baseline_stdout": str(base_out.relative_to(report)), "baseline_stderr": str(base_err.relative_to(report)),
+            "native_stdout": native_out.relative_to(report).as_posix(), "native_stderr": native_err.relative_to(report).as_posix(),
+            "baseline_stdout": base_out.relative_to(report).as_posix(), "baseline_stderr": base_err.relative_to(report).as_posix(),
             "native_stdout_sha256": hashlib.sha256(native_stdout).hexdigest(),
             "baseline_stdout_sha256": hashlib.sha256(bstdout).hexdigest()})
         payload["cases"] = samples
@@ -631,7 +631,7 @@ def collect(args: argparse.Namespace) -> int:
                     sample = {"sample_id": sample_id, "case_id": case["case_id"], "role": role,
                         "batch_id": args.batch, "phase": phase, "round_index": round_index,
                         "execution_order": order, "started_at": start, **process,
-                        "stdout_path": str(stdout_path.relative_to(report)), "stderr_path": str(stderr_path.relative_to(report)),
+                        "stdout_path": stdout_path.relative_to(report).as_posix(), "stderr_path": stderr_path.relative_to(report).as_posix(),
                         "stdout_sha256": stdout_hash, "stderr_sha256": stderr_hash,
                         "correctness": correctness, "error_details": None if correctness == "passed" else
                             process.get("error") or "exit status or exact stdout/stderr differs from frozen reference"}

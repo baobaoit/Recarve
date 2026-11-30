@@ -15,7 +15,7 @@ python scripts/jq_benchmark.py calibrate
   --guest <jq-macos-arm64> --report <directory>
 ```
 
-Collect native calibration and baseline-guest completion/correctness data for the draft sizes, recording all identities and limits. Draft sizing changes require rerunning affected calibration on all three hosts. Reports cannot count as acceptance measurements. Windows native portable cases append `--binary` through a declared platform argument list; guest jq keeps the Darwin argument list.
+Collect native calibration and baseline-guest completion/correctness data for the draft sizes, recording all identities and limits. Draft sizing changes require rerunning affected calibration on all three hosts. Reports cannot count as acceptance measurements. Windows native portable cases prepend `--binary` through a declared platform argument list; guest jq keeps the Darwin argument list.
 
 ## Freeze
 
