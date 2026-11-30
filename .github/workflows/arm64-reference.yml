@@ -3,9 +3,6 @@ name: macOS ARM64 reference
 on:
   workflow_call:
   workflow_dispatch:
-  push:
-    branches:
-      - recarve/arm64-probe
 
 permissions:
   contents: read

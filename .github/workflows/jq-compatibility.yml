@@ -3,15 +3,6 @@ name: jq 1.8.1 compatibility matrix
 on:
   workflow_call:
   workflow_dispatch:
-  push:
-    branches:
-      - recarve/arm64-probe
-    paths:
-      - .github/workflows/jq-compatibility.yml
-      - scripts/jq_compat.py
-      - src/**
-      - Cargo.toml
-      - Cargo.lock
 
 permissions:
   contents: read
