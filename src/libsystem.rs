@@ -89,7 +89,8 @@ const LOCALTIME_R_ADDRESS: u64 = GMTIME_R_ADDRESS + 4;
 const PTHREAD_CREATE_ADDRESS: u64 = LOCALTIME_R_ADDRESS + 4;
 const PTHREAD_JOIN_ADDRESS: u64 = PTHREAD_CREATE_ADDRESS + 4;
 pub(crate) const TIME_ZONE_BASE: u64 = WRITE_ADDRESS + 0xe00;
-pub(crate) const MATH_BASE: u64 = PTHREAD_JOIN_ADDRESS + 4;
+const TIMEGM_ADDRESS: u64 = PTHREAD_JOIN_ADDRESS + 4;
+pub(crate) const MATH_BASE: u64 = TIMEGM_ADDRESS + 4;
 pub(crate) const STDIN_SLOT: u64 = WRITE_ADDRESS - PAGE_SIZE;
 const STDOUT_SLOT: u64 = STDIN_SLOT + 8;
 const STDIN_FILE: u64 = STDOUT_SLOT + 8;
@@ -168,6 +169,7 @@ pub fn symbol_address(name: &[u8]) -> Option<u64> {
         b"_strptime" => Some(STRPTIME_ADDRESS),
         b"_strftime" => Some(STRFTIME_ADDRESS),
         b"_mktime" => Some(MKTIME_ADDRESS),
+        b"_timegm" => Some(TIMEGM_ADDRESS),
         b"_gmtime_r" => Some(GMTIME_R_ADDRESS),
         b"_localtime_r" => Some(LOCALTIME_R_ADDRESS),
         b"_pthread_create" => Some(PTHREAD_CREATE_ADDRESS),
@@ -263,7 +265,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
     cpu.mem_map(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
-    let bridges: [(u64, Bridge); 80] = [
+    let bridges: [(u64, Bridge); 81] = [
         (OPEN_ADDRESS, crate::files::open),
         (FOPEN_ADDRESS, crate::files::fopen),
         (FDOPEN_ADDRESS, crate::files::fdopen),
@@ -279,6 +281,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         (STRPTIME_ADDRESS, crate::time::strptime),
         (STRFTIME_ADDRESS, crate::time::strftime),
         (MKTIME_ADDRESS, crate::time::mktime),
+        (TIMEGM_ADDRESS, crate::time::timegm),
         (GMTIME_R_ADDRESS, crate::time::gmtime_r),
         (LOCALTIME_R_ADDRESS, crate::time::localtime_r),
         (PTHREAD_CREATE_ADDRESS, crate::threads::create),

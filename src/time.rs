@@ -142,6 +142,14 @@ struct ZoneInfo {
 }
 
 pub fn mktime(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    make_time(cpu, false)
+}
+
+pub fn timegm(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    make_time(cpu, true)
+}
+
+fn make_time(cpu: &mut Unicorn<'_, RuntimeData>, utc: bool) -> Result<(), String> {
     let address = cpu.reg_read(X0).map_err(unicorn_error)?;
     memory::validate_buffer(cpu, address, TM_SIZE, Prot::READ | Prot::WRITE)?;
     let mut time = read_tm(cpu, address)?;
@@ -160,7 +168,9 @@ pub fn mktime(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         .and_then(|value| value.checked_add(i64::from(time.second)))
         .ok_or("_mktime time overflows")?;
 
-    let zone = if time.utc_offset != 0 {
+    let zone = if utc {
+        zone_for_offset(0)
+    } else if time.utc_offset != 0 {
         zone_for_offset(time.utc_offset)
     } else {
         zone_for_local_date(normalized_year, normalized_month, time.month_day, time.hour)

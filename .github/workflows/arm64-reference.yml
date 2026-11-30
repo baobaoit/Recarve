@@ -1041,6 +1041,7 @@ jobs:
 
           static char *(*volatile guest_strptime)(const char *, const char *, struct tm *) = strptime;
           static time_t (*volatile guest_mktime)(struct tm *) = mktime;
+          static time_t (*volatile guest_timegm)(struct tm *) = timegm;
           static struct tm *(*volatile guest_gmtime_r)(const time_t *, struct tm *) = gmtime_r;
           static size_t (*volatile guest_strftime)(char *, size_t, const char *, const struct tm *) = strftime;
           static ssize_t (*volatile guest_write)(int, const void *, size_t) = write;
@@ -1064,6 +1065,10 @@ jobs:
               time_t epoch = guest_mktime(&parsed);
               if (epoch != (time_t)2147483648LL)
                   return 4;
+              struct tm utc_input = parsed;
+              utc_input.tm_gmtoff = 32400;
+              if (guest_timegm(&utc_input) != epoch || utc_input.tm_gmtoff != 0)
+                  return 9;
               struct tm universal;
               if (!guest_gmtime_r(&epoch, &universal) || universal.tm_year != 138 ||
                   universal.tm_mon != 0 || universal.tm_mday != 19 ||
