@@ -1,0 +1,104 @@
+name: Build and publish release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build · ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux x86_64
+            runner: ubuntu-24.04
+            binary: target/release/recarve
+            asset: recarve-linux-x86_64
+          - platform: Windows x86_64
+            runner: windows-2025
+            binary: target/release/recarve.exe
+            asset: recarve-windows-x86_64.exe
+          - platform: macOS Intel x86_64
+            runner: macos-15-intel
+            binary: target/release/recarve
+            asset: recarve-macos-x86_64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake libclang-dev
+      - name: Locate libclang on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
+          if (-not (Test-Path (Join-Path $llvm 'libclang.dll'))) { throw 'libclang.dll not found' }
+          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+      - name: Locate libclang on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: echo "LIBCLANG_PATH=$(dirname "$(xcrun --find clang)")/../lib" >> "$GITHUB_ENV"
+      - name: Build executable
+        run: cargo build --release --locked
+      - name: Prepare executable
+        shell: bash
+        env:
+          BINARY: ${{ matrix.binary }}
+          ASSET: ${{ matrix.asset }}
+        run: |
+          mkdir -p dist
+          cp "$BINARY" "dist/$ASSET"
+          echo "Built $ASSET on $RUNNER_OS ($RUNNER_ARCH)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create checksums and publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd dist
+          files=(recarve-linux-x86_64 recarve-macos-x86_64 recarve-windows-x86_64.exe)
+          checksums=()
+          for file in "${files[@]}"; do
+            test -s "$file"
+            sha256sum "$file" > "$file.sha256sum.txt"
+            checksums+=("$file.sha256sum.txt")
+          done
+          gh release create "$RELEASE_TAG" "${files[@]}" "${checksums[@]}" \
+            --verify-tag --generate-notes
+          {
+            echo '### Published release SHA-256'
+            echo '```text'
+            cat "${checksums[@]}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
