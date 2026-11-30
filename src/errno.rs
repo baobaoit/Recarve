@@ -28,6 +28,34 @@ pub fn address(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     cpu.reg_write(X0, CELL).map_err(unicorn_error)
 }
 
+pub fn get(cpu: &Unicorn<'_, RuntimeData>) -> Result<i32, String> {
+    let mut bytes = [0; 4];
+    cpu.mem_read(CELL, &mut bytes).map_err(unicorn_error)?;
+    Ok(i32::from_le_bytes(bytes))
+}
+
+pub fn message(value: i32) -> Vec<u8> {
+    let text = match value {
+        0 => "Undefined error: 0",
+        2 => "No such file or directory",
+        4 => "Interrupted system call",
+        5 => "Input/output error",
+        9 => "Bad file descriptor",
+        12 => "Cannot allocate memory",
+        13 => "Permission denied",
+        14 => "Bad address",
+        21 => "Is a directory",
+        22 => "Invalid argument",
+        28 => "No space left on device",
+        32 => "Broken pipe",
+        34 => "Result too large",
+        35 => "Resource temporarily unavailable",
+        63 => "File name too long",
+        _ => return format!("Unknown error: {value}").into_bytes(),
+    };
+    text.as_bytes().to_vec()
+}
+
 pub fn set(cpu: &mut Unicorn<'_, RuntimeData>, value: i32) -> Result<(), String> {
     cpu.mem_write(CELL, &value.to_le_bytes())
         .map_err(unicorn_error)

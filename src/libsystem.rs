@@ -75,7 +75,11 @@ const FSTAT_ADDRESS: u64 = FDOPEN_ADDRESS + 4;
 const STAT_ADDRESS: u64 = FSTAT_ADDRESS + 4;
 const RAND_ADDRESS: u64 = STAT_ADDRESS + 4;
 const SRAND_ADDRESS: u64 = RAND_ADDRESS + 4;
-pub(crate) const MATH_BASE: u64 = SRAND_ADDRESS + 4;
+const STRNCPY_ADDRESS: u64 = SRAND_ADDRESS + 4;
+const PUTCHAR_ADDRESS: u64 = STRNCPY_ADDRESS + 4;
+const STRERROR_ADDRESS: u64 = PUTCHAR_ADDRESS + 4;
+const PERROR_ADDRESS: u64 = STRERROR_ADDRESS + 4;
+pub(crate) const MATH_BASE: u64 = PERROR_ADDRESS + 4;
 pub(crate) const STDIN_SLOT: u64 = WRITE_ADDRESS - PAGE_SIZE;
 const STDOUT_SLOT: u64 = STDIN_SLOT + 8;
 const STDIN_FILE: u64 = STDOUT_SLOT + 8;
@@ -120,6 +124,10 @@ pub fn symbol_address(name: &[u8]) -> Option<u64> {
         b"_stat" => Some(STAT_ADDRESS),
         b"_rand" => Some(RAND_ADDRESS),
         b"_srand" => Some(SRAND_ADDRESS),
+        b"_strncpy" => Some(STRNCPY_ADDRESS),
+        b"_putchar" => Some(PUTCHAR_ADDRESS),
+        b"_strerror" => Some(STRERROR_ADDRESS),
+        b"_perror" => Some(PERROR_ADDRESS),
         b"_read" => Some(READ_ADDRESS),
         b"_write" => Some(WRITE_ADDRESS),
         b"_getc" => Some(GETC_ADDRESS),
@@ -211,7 +219,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
     cpu.mem_map(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
-    let bridges: [(u64, Bridge); 68] = [
+    let bridges: [(u64, Bridge); 72] = [
         (OPEN_ADDRESS, crate::files::open),
         (FOPEN_ADDRESS, crate::files::fopen),
         (FDOPEN_ADDRESS, crate::files::fdopen),
@@ -219,6 +227,10 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         (STAT_ADDRESS, crate::files::stat),
         (RAND_ADDRESS, rand),
         (SRAND_ADDRESS, srand),
+        (STRNCPY_ADDRESS, strncpy),
+        (PUTCHAR_ADDRESS, putchar),
+        (STRERROR_ADDRESS, strerror),
+        (PERROR_ADDRESS, perror),
         (FPRINTF_ADDRESS, crate::format::fprintf),
         (PRINTF_ADDRESS, crate::format::printf),
         (FCLOSE_ADDRESS, fclose),
@@ -780,4 +792,70 @@ fn srand(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let seed = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)? as u32;
     cpu.get_data_mut().random_seed = Some(seed);
     Ok(())
+}
+
+
+fn strncpy(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let destination = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)?;
+    let source = cpu.reg_read(RegisterARM64::X1).map_err(unicorn_error)?;
+    let count = cpu.reg_read(RegisterARM64::X2).map_err(unicorn_error)?;
+    if count > 64 * 1024 * 1024 {
+        return Err("_strncpy count exceeds the 64 MiB limit".into());
+    }
+    validate_buffer(cpu, destination, count, Prot::WRITE)?;
+    let mut bytes = Vec::with_capacity(count as usize);
+    let mut terminated = false;
+    for offset in 0..count {
+        let byte = if terminated {
+            0
+        } else {
+            let address = source.checked_add(offset).ok_or("_strncpy source address overflows")?;
+            let byte = memory::read_byte(cpu, address)?;
+            terminated = byte == 0;
+            byte
+        };
+        bytes.push(byte);
+    }
+    if count != 0 {
+        cpu.mem_write(destination, &bytes).map_err(unicorn_error)?;
+    }
+    cpu.reg_write(RegisterARM64::X0, destination).map_err(unicorn_error)
+}
+
+fn putchar(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let byte = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)? as u8;
+    let (written, failed) = Output::Stdout.write_stdio(cpu, &[byte])?;
+    cpu.reg_write(
+        RegisterARM64::X0,
+        if failed || written != 1 { u64::from(u32::MAX) } else { u64::from(byte) },
+    )
+    .map_err(unicorn_error)
+}
+
+fn strerror(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let number = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)? as i32;
+    let message = errno::message(number);
+    let address = heap::allocate(cpu, message.len() as u64 + 1)?;
+    if address == 0 {
+        return cpu.reg_write(RegisterARM64::X0, 0).map_err(unicorn_error);
+    }
+    cpu.mem_write(address, &message).map_err(unicorn_error)?;
+    cpu.mem_write(address + message.len() as u64, &[0]).map_err(unicorn_error)?;
+    cpu.reg_write(RegisterARM64::X0, address).map_err(unicorn_error)
+}
+
+fn perror(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let prefix_address = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)?;
+    let number = errno::get(cpu)?;
+    let mut output = Vec::new();
+    if prefix_address != 0 {
+        let prefix = memory::read_string(cpu, prefix_address)?;
+        output.extend_from_slice(&prefix[..prefix.len() - 1]);
+        output.extend_from_slice(b": ");
+    }
+    output.extend_from_slice(&errno::message(number));
+    output.push(b'
+');
+    Output::Stderr.write_stdio(cpu, &output)?;
+    cpu.reg_write(RegisterARM64::X0, 0).map_err(unicorn_error)
 }
