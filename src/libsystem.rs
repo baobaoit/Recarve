@@ -79,7 +79,9 @@ const STRNCPY_ADDRESS: u64 = SRAND_ADDRESS + 4;
 const PUTCHAR_ADDRESS: u64 = STRNCPY_ADDRESS + 4;
 const STRERROR_ADDRESS: u64 = PUTCHAR_ADDRESS + 4;
 const PERROR_ADDRESS: u64 = STRERROR_ADDRESS + 4;
-pub(crate) const MATH_BASE: u64 = PERROR_ADDRESS + 4;
+const QSORT_ADDRESS: u64 = PERROR_ADDRESS + 4;
+const QSORT_RETURN_ADDRESS: u64 = QSORT_ADDRESS + 4;
+pub(crate) const MATH_BASE: u64 = QSORT_RETURN_ADDRESS + 4;
 pub(crate) const STDIN_SLOT: u64 = WRITE_ADDRESS - PAGE_SIZE;
 const STDOUT_SLOT: u64 = STDIN_SLOT + 8;
 const STDIN_FILE: u64 = STDOUT_SLOT + 8;
@@ -93,6 +95,7 @@ const MAX_IO: usize = 1024 * 1024;
 #[derive(Default)]
 pub struct RuntimeData {
     random_seed: Option<u32>,
+    qsort: Option<QsortState>,
     pub bridge_error: Option<String>,
     pub termination: Option<process::Termination>,
     pub exit_callbacks: Vec<u64>,
@@ -115,6 +118,17 @@ enum Output {
 
 type Bridge = fn(&mut Unicorn<'_, RuntimeData>) -> Result<(), String>;
 
+#[derive(Clone, Copy)]
+struct QsortState {
+    base: u64,
+    count: u64,
+    size: u64,
+    comparator: u64,
+    return_address: u64,
+    insertion_index: u64,
+    compare_index: u64,
+}
+
 pub fn symbol_address(name: &[u8]) -> Option<u64> {
     match name {
         b"_open" => Some(OPEN_ADDRESS),
@@ -128,6 +142,7 @@ pub fn symbol_address(name: &[u8]) -> Option<u64> {
         b"_putchar" => Some(PUTCHAR_ADDRESS),
         b"_strerror" => Some(STRERROR_ADDRESS),
         b"_perror" => Some(PERROR_ADDRESS),
+        b"_qsort" => Some(QSORT_ADDRESS),
         b"_read" => Some(READ_ADDRESS),
         b"_write" => Some(WRITE_ADDRESS),
         b"_getc" => Some(GETC_ADDRESS),
@@ -219,7 +234,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
     cpu.mem_map(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
-    let bridges: [(u64, Bridge); 72] = [
+    let bridges: [(u64, Bridge); 73] = [
         (OPEN_ADDRESS, crate::files::open),
         (FOPEN_ADDRESS, crate::files::fopen),
         (FDOPEN_ADDRESS, crate::files::fdopen),
@@ -231,6 +246,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         (PUTCHAR_ADDRESS, putchar),
         (STRERROR_ADDRESS, strerror),
         (PERROR_ADDRESS, perror),
+        (QSORT_ADDRESS, qsort),
         (FPRINTF_ADDRESS, crate::format::fprintf),
         (PRINTF_ADDRESS, crate::format::printf),
         (FCLOSE_ADDRESS, fclose),
@@ -296,6 +312,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     for (address, bridge) in bridges {
         install_bridge(cpu, address, bridge)?;
     }
+    install_qsort_return(cpu)?;
     math::install(cpu)?;
     crate::threads::install(cpu, WRITE_ADDRESS + 0xf00)?;
     cpu.mem_protect(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::EXEC)
@@ -320,6 +337,127 @@ where
     })
     .map_err(unicorn_error)?;
     Ok(())
+}
+
+fn install_qsort_return(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    cpu.mem_write(QSORT_RETURN_ADDRESS, &ARM64_RET)
+        .map_err(unicorn_error)?;
+    cpu.add_code_hook(QSORT_RETURN_ADDRESS, QSORT_RETURN_ADDRESS, |cpu, _, _| {
+        if let Err(error) = qsort_return(cpu) {
+            cpu.get_data_mut().bridge_error = Some(error);
+            let _ = cpu.emu_stop();
+        }
+    })
+    .map_err(unicorn_error)?;
+    Ok(())
+}
+
+fn qsort(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let base = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)?;
+    let count = cpu.reg_read(RegisterARM64::X1).map_err(unicorn_error)?;
+    let size = cpu.reg_read(RegisterARM64::X2).map_err(unicorn_error)?;
+    let comparator = cpu.reg_read(RegisterARM64::X3).map_err(unicorn_error)?;
+    let return_address = cpu.reg_read(RegisterARM64::LR).map_err(unicorn_error)?;
+
+    if count <= 1 || size == 0 {
+        return Ok(());
+    }
+    if cpu.get_data().qsort.is_some() {
+        return Err("nested _qsort calls are not supported".into());
+    }
+    let total_size = count
+        .checked_mul(size)
+        .ok_or("_qsort array size overflows")?;
+    validate_buffer(cpu, base, total_size, Prot::READ)?;
+    validate_buffer(cpu, base, total_size, Prot::WRITE)?;
+    validate_buffer(cpu, comparator, 4, Prot::EXEC)?;
+
+    cpu.get_data_mut().qsort = Some(QsortState {
+        base,
+        count,
+        size,
+        comparator,
+        return_address,
+        insertion_index: 1,
+        compare_index: 1,
+    });
+    qsort_compare(cpu)
+}
+
+fn qsort_compare(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let state = cpu
+        .get_data()
+        .qsort
+        .ok_or("_qsort comparator state is missing")?;
+    let left = state
+        .base
+        .checked_add(
+            state
+                .compare_index
+                .checked_mul(state.size)
+                .ok_or("_qsort element offset overflows")?,
+        )
+        .ok_or("_qsort element address overflows")?;
+    let right_index = state.compare_index - 1;
+    let right = state
+        .base
+        .checked_add(
+            right_index
+                .checked_mul(state.size)
+                .ok_or("_qsort element offset overflows")?,
+        )
+        .ok_or("_qsort element address overflows")?;
+    cpu.reg_write(RegisterARM64::X0, left)
+        .map_err(unicorn_error)?;
+    cpu.reg_write(RegisterARM64::X1, right)
+        .map_err(unicorn_error)?;
+    cpu.reg_write(RegisterARM64::LR, QSORT_RETURN_ADDRESS)
+        .map_err(unicorn_error)?;
+    cpu.reg_write(RegisterARM64::PC, state.comparator)
+        .map_err(unicorn_error)
+}
+
+fn qsort_return(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let comparison = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)? as i32;
+    let state = cpu
+        .get_data()
+        .qsort
+        .ok_or("_qsort returned without an active sort")?;
+    let swap = comparison < 0;
+    if swap {
+        let left = state.base + state.compare_index * state.size;
+        let right = state.base + (state.compare_index - 1) * state.size;
+        let mut left_bytes = vec![0; state.size as usize];
+        let mut right_bytes = vec![0; state.size as usize];
+        cpu.mem_read(left, &mut left_bytes).map_err(unicorn_error)?;
+        cpu.mem_read(right, &mut right_bytes)
+            .map_err(unicorn_error)?;
+        cpu.mem_write(left, &right_bytes).map_err(unicorn_error)?;
+        cpu.mem_write(right, &left_bytes).map_err(unicorn_error)?;
+    }
+
+    let continue_comparing = {
+        let state = cpu.get_data_mut().qsort.as_mut().unwrap();
+        if swap && state.compare_index > 1 {
+            state.compare_index -= 1;
+            true
+        } else {
+            state.insertion_index += 1;
+            if state.insertion_index >= state.count {
+                false
+            } else {
+                state.compare_index = state.insertion_index;
+                true
+            }
+        }
+    };
+    if continue_comparing {
+        qsort_compare(cpu)
+    } else {
+        let return_address = cpu.get_data_mut().qsort.take().unwrap().return_address;
+        cpu.reg_write(RegisterARM64::PC, return_address)
+            .map_err(unicorn_error)
+    }
 }
 
 fn getc(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
