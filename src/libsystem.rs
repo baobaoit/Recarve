@@ -121,12 +121,26 @@ type Bridge = fn(&mut Unicorn<'_, RuntimeData>) -> Result<(), String>;
 #[derive(Clone, Copy)]
 struct QsortState {
     base: u64,
-    count: u64,
     size: u64,
     comparator: u64,
     return_address: u64,
-    insertion_index: u64,
-    compare_index: u64,
+    phase: QsortPhase,
+    heap_size: u64,
+    build_root: u64,
+    sift_root: u64,
+    comparison: Option<QsortComparison>,
+}
+
+#[derive(Clone, Copy)]
+enum QsortPhase {
+    Build,
+    Extract,
+}
+
+#[derive(Clone, Copy)]
+enum QsortComparison {
+    SelectChild { left: u64, right: u64 },
+    ParentChild { parent: u64, child: u64 },
 }
 
 pub fn symbol_address(name: &[u8]) -> Option<u64> {
@@ -372,92 +386,210 @@ fn qsort(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     validate_buffer(cpu, base, total_size, Prot::WRITE)?;
     validate_buffer(cpu, comparator, 4, Prot::EXEC)?;
 
+    let build_root = count / 2 - 1;
     cpu.get_data_mut().qsort = Some(QsortState {
         base,
-        count,
         size,
         comparator,
         return_address,
-        insertion_index: 1,
-        compare_index: 1,
+        phase: QsortPhase::Build,
+        heap_size: count,
+        build_root,
+        sift_root: build_root,
+        comparison: None,
     });
-    qsort_compare(cpu)
+    qsort_continue_sift(cpu)
 }
 
-fn qsort_compare(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+fn qsort_schedule(
+    cpu: &mut Unicorn<'_, RuntimeData>,
+    left: u64,
+    right: u64,
+    comparison: QsortComparison,
+) -> Result<(), String> {
+    let state = cpu
+        .get_data_mut()
+        .qsort
+        .as_mut()
+        .ok_or("_qsort comparator state is missing")?;
+    let left_address = qsort_element_address(state, left)?;
+    let right_address = qsort_element_address(state, right)?;
+    state.comparison = Some(comparison);
+    let comparator = state.comparator;
+
+    cpu.reg_write(RegisterARM64::X0, left_address)
+        .map_err(unicorn_error)?;
+    cpu.reg_write(RegisterARM64::X1, right_address)
+        .map_err(unicorn_error)?;
+    cpu.reg_write(RegisterARM64::LR, QSORT_RETURN_ADDRESS)
+        .map_err(unicorn_error)?;
+    cpu.reg_write(RegisterARM64::PC, comparator)
+        .map_err(unicorn_error)
+}
+
+fn qsort_element_address(state: &QsortState, index: u64) -> Result<u64, String> {
+    state
+        .base
+        .checked_add(
+            index
+                .checked_mul(state.size)
+                .ok_or("_qsort element offset overflows")?,
+        )
+        .ok_or_else(|| "_qsort element address overflows".into())
+}
+
+fn qsort_continue_sift(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let state = cpu
         .get_data()
         .qsort
         .ok_or("_qsort comparator state is missing")?;
-    let left = state
-        .base
-        .checked_add(
-            state
-                .compare_index
-                .checked_mul(state.size)
-                .ok_or("_qsort element offset overflows")?,
+    let left_child = state
+        .sift_root
+        .checked_mul(2)
+        .and_then(|index| index.checked_add(1))
+        .ok_or("_qsort child index overflows")?;
+    if left_child >= state.heap_size {
+        return qsort_finish_sift(cpu);
+    }
+    let right_child = left_child + 1;
+    if right_child < state.heap_size {
+        qsort_schedule(
+            cpu,
+            left_child,
+            right_child,
+            QsortComparison::SelectChild {
+                left: left_child,
+                right: right_child,
+            },
         )
-        .ok_or("_qsort element address overflows")?;
-    let right_index = state.compare_index - 1;
-    let right = state
-        .base
-        .checked_add(
-            right_index
-                .checked_mul(state.size)
-                .ok_or("_qsort element offset overflows")?,
+    } else {
+        qsort_schedule(
+            cpu,
+            state.sift_root,
+            left_child,
+            QsortComparison::ParentChild {
+                parent: state.sift_root,
+                child: left_child,
+            },
         )
-        .ok_or("_qsort element address overflows")?;
-    cpu.reg_write(RegisterARM64::X0, left)
-        .map_err(unicorn_error)?;
-    cpu.reg_write(RegisterARM64::X1, right)
-        .map_err(unicorn_error)?;
-    cpu.reg_write(RegisterARM64::LR, QSORT_RETURN_ADDRESS)
-        .map_err(unicorn_error)?;
-    cpu.reg_write(RegisterARM64::PC, state.comparator)
-        .map_err(unicorn_error)
+    }
 }
 
 fn qsort_return(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
-    let comparison = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)? as i32;
+    let result = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)? as i32;
+    let comparison = cpu
+        .get_data_mut()
+        .qsort
+        .as_mut()
+        .and_then(|state| state.comparison.take())
+        .ok_or("_qsort returned without a pending comparison")?;
+
+    match comparison {
+        QsortComparison::SelectChild { left, right } => {
+            let state = cpu
+                .get_data()
+                .qsort
+                .ok_or("_qsort comparator state is missing")?;
+            let child = if result > 0 { left } else { right };
+            qsort_schedule(
+                cpu,
+                state.sift_root,
+                child,
+                QsortComparison::ParentChild {
+                    parent: state.sift_root,
+                    child,
+                },
+            )
+        }
+        QsortComparison::ParentChild { parent, child } => {
+            if result < 0 {
+                qsort_swap(cpu, parent, child)?;
+                cpu.get_data_mut()
+                    .qsort
+                    .as_mut()
+                    .ok_or("_qsort comparator state is missing")?
+                    .sift_root = child;
+                qsort_continue_sift(cpu)
+            } else {
+                qsort_finish_sift(cpu)
+            }
+        }
+    }
+}
+
+fn qsort_swap(cpu: &mut Unicorn<'_, RuntimeData>, left: u64, right: u64) -> Result<(), String> {
     let state = cpu
         .get_data()
         .qsort
-        .ok_or("_qsort returned without an active sort")?;
-    let swap = comparison < 0;
-    if swap {
-        let left = state.base + state.compare_index * state.size;
-        let right = state.base + (state.compare_index - 1) * state.size;
-        let mut left_bytes = vec![0; state.size as usize];
-        let mut right_bytes = vec![0; state.size as usize];
-        cpu.mem_read(left, &mut left_bytes).map_err(unicorn_error)?;
-        cpu.mem_read(right, &mut right_bytes)
-            .map_err(unicorn_error)?;
-        cpu.mem_write(left, &right_bytes).map_err(unicorn_error)?;
-        cpu.mem_write(right, &left_bytes).map_err(unicorn_error)?;
+        .ok_or("_qsort comparator state is missing")?;
+    let left_address = qsort_element_address(&state, left)?;
+    let right_address = qsort_element_address(&state, right)?;
+    let mut left_bytes = vec![0; state.size as usize];
+    let mut right_bytes = vec![0; state.size as usize];
+    cpu.mem_read(left_address, &mut left_bytes)
+        .map_err(unicorn_error)?;
+    cpu.mem_read(right_address, &mut right_bytes)
+        .map_err(unicorn_error)?;
+    cpu.mem_write(left_address, &right_bytes)
+        .map_err(unicorn_error)?;
+    cpu.mem_write(right_address, &left_bytes)
+        .map_err(unicorn_error)
+}
+
+fn qsort_finish_sift(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let state = cpu
+        .get_data()
+        .qsort
+        .ok_or("_qsort comparator state is missing")?;
+    match state.phase {
+        QsortPhase::Build if state.build_root != 0 => {
+            let state = cpu
+                .get_data_mut()
+                .qsort
+                .as_mut()
+                .ok_or("_qsort comparator state is missing")?;
+            state.build_root -= 1;
+            state.sift_root = state.build_root;
+            qsort_continue_sift(cpu)
+        }
+        QsortPhase::Build => {
+            cpu.get_data_mut()
+                .qsort
+                .as_mut()
+                .ok_or("_qsort comparator state is missing")?
+                .phase = QsortPhase::Extract;
+            qsort_extract_max(cpu)
+        }
+        QsortPhase::Extract => qsort_extract_max(cpu),
+    }
+}
+
+fn qsort_extract_max(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    let state = cpu
+        .get_data()
+        .qsort
+        .ok_or("_qsort comparator state is missing")?;
+    if state.heap_size <= 1 {
+        let return_address = cpu
+            .get_data_mut()
+            .qsort
+            .take()
+            .ok_or("_qsort comparator state is missing")?
+            .return_address;
+        return cpu
+            .reg_write(RegisterARM64::PC, return_address)
+            .map_err(unicorn_error);
     }
 
-    let continue_comparing = {
-        let state = cpu.get_data_mut().qsort.as_mut().unwrap();
-        if swap && state.compare_index > 1 {
-            state.compare_index -= 1;
-            true
-        } else {
-            state.insertion_index += 1;
-            if state.insertion_index >= state.count {
-                false
-            } else {
-                state.compare_index = state.insertion_index;
-                true
-            }
-        }
-    };
-    if continue_comparing {
-        qsort_compare(cpu)
-    } else {
-        let return_address = cpu.get_data_mut().qsort.take().unwrap().return_address;
-        cpu.reg_write(RegisterARM64::PC, return_address)
-            .map_err(unicorn_error)
-    }
+    qsort_swap(cpu, 0, state.heap_size - 1)?;
+    let state = cpu
+        .get_data_mut()
+        .qsort
+        .as_mut()
+        .ok_or("_qsort comparator state is missing")?;
+    state.heap_size -= 1;
+    state.sift_root = 0;
+    qsort_continue_sift(cpu)
 }
 
 fn getc(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
