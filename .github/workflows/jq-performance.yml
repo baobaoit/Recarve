@@ -1,0 +1,133 @@
+name: jq performance build preparation
+
+on:
+  push:
+    branches:
+      - test
+  workflow_dispatch:
+    inputs:
+      runtime_sha:
+        description: 'Full runtime commit SHA (empty uses this workflow revision)'
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      runtime_sha:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Prepare binary - ${{ matrix.host }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: linux-x86_64
+            runner: ubuntu-24.04
+            binary: target/release/recarve
+          - host: windows-x86_64
+            runner: windows-2025
+            binary: target/release/recarve.exe
+          - host: macos-intel-x86_64
+            runner: macos-15-intel
+            binary: target/release/recarve
+    steps:
+      - name: Validate runtime revision
+        id: revision
+        shell: bash
+        env:
+          REQUESTED_SHA: ${{ inputs.runtime_sha }}
+          DEFAULT_SHA: ${{ github.sha }}
+        run: |
+          sha="${REQUESTED_SHA:-$DEFAULT_SHA}"
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'A full lowercase 40-character commit SHA is required.' >&2
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.revision.outputs.sha }}
+          persist-credentials: false
+      - name: Verify checkout and host architecture
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ steps.revision.outputs.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test "$RUNNER_ARCH" = X64
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.90.0
+      - name: Cache Cargo downloads
+        id: cargo-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: jq-cargo-${{ runner.os }}-${{ runner.arch }}-rust-1.90.0-${{ hashFiles('Cargo.lock') }}
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake libclang-dev
+      - name: Locate Windows libclang
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
+          if (-not (Test-Path (Join-Path $llvm 'libclang.dll'))) { throw 'libclang.dll not found' }
+          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+      - name: Locate macOS libclang
+        if: runner.os == 'macOS'
+        shell: bash
+        run: echo "LIBCLANG_PATH=$(dirname "$(xcrun --find clang)")/../lib" >> "$GITHUB_ENV"
+      - name: Build locked release
+        run: cargo build --release --locked
+      - name: Record binary identity
+        shell: bash
+        env:
+          BINARY_PATH: ${{ matrix.binary }}
+          RUNTIME_SHA: ${{ steps.revision.outputs.sha }}
+          HOST_NAME: ${{ matrix.host }}
+          CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
+        run: |
+          mkdir -p build-evidence
+          cp "$BINARY_PATH" build-evidence/
+          python - <<'PY'
+          import hashlib, json, os, pathlib, platform, subprocess
+          binary = pathlib.Path(os.environ['BINARY_PATH'])
+          def digest(path):
+              return hashlib.sha256(path.read_bytes()).hexdigest()
+          def version(*args):
+              return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT).strip()
+          info = {
+              'source_sha': os.environ['RUNTIME_SHA'],
+              'binary_filename': binary.name,
+              'binary_sha256': digest(binary),
+              'lockfile_sha256': digest(pathlib.Path('Cargo.lock')),
+              'rustc_version': version('rustc', '--version', '--verbose'),
+              'cargo_version': version('cargo', '--version'),
+              'build_command': ['cargo', 'build', '--release', '--locked'],
+              'host': os.environ['HOST_NAME'],
+              'os_version': platform.platform(),
+              'runner_image_version': os.environ.get('ImageVersion'),
+              'cargo_download_cache_hit': os.environ.get('CACHE_HIT') == 'true',
+          }
+          pathlib.Path('build-evidence/metadata.json').write_text(json.dumps(info, indent=2) + '\n', encoding='utf-8')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              summary.write('### Build preparation\n\n```json\n' + json.dumps(info, indent=2) + '\n```\n')
+              summary.write('\nBenchmark calibration and acceptance measurements are not implemented yet.\n')
+          PY
+      - name: Upload binary and identity
+        uses: actions/upload-artifact@v4
+        with:
+          name: jq-build-${{ matrix.host }}-${{ steps.revision.outputs.sha }}-attempt-${{ github.run_attempt }}
+          path: build-evidence/
+          if-no-files-found: error
