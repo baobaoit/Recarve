@@ -1,0 +1,86 @@
+name: Measure rolling jq runtime candidate
+on:
+  workflow_dispatch:
+  push:
+    branches: [test]
+    paths: ['.github/workflows/jq-rolling.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 0daeb898a38c337f36b4de09dc3bedb427ad3c4b
+          path: baseline
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.90.0
+          components: rustfmt
+      - run: sudo apt-get update && sudo apt-get install -y cmake libclang-dev
+      - run: cargo fmt --all -- --check && cargo test --locked
+      - run: cargo build --release --locked && cargo build --release --locked --manifest-path baseline/Cargo.toml
+      - name: Compare complete aggregate invocations
+        shell: bash
+        run: |
+          mkdir evidence
+          python - <<'PY'
+          import hashlib, json, os, pathlib, sys, urllib.request
+          sys.path[:0] = ['scripts', 'benchmarks/jq']
+          from benchmark_process import run_posix
+          from generate_inputs import build_input
+          root = pathlib.Path.cwd()
+          out = root/'evidence'
+          draft = json.loads(pathlib.Path('benchmarks/jq/draft.json').read_text())
+          case = next(c for c in draft['workload_cases'] if c['case_id']=='aggregate-large')
+          case['generator']['record_count'] = 600000
+          data = build_input(case)
+          assert hashlib.sha256(data).hexdigest() == 'e52134011e4cb14608a5326c0fcb7b22e99bba906f74873ad65ef41d1e394b12'
+          fixture = root/'aggregate.jsonl'
+          fixture.write_bytes(data)
+          assets = {}
+          for key in ('linux-native','guest'):
+              a = draft['asset_records'][key]
+              dest = root/a['filename']
+              urllib.request.urlretrieve('https://github.com/jqlang/jq/releases/download/jq-1.8.1/'+dest.name,dest)
+              assert hashlib.sha256(dest.read_bytes()).hexdigest() == a['sha256']
+              dest.chmod(0o755)
+              assets[key] = str(dest)
+          env = dict(os.environ, LC_ALL='C', TZ='UTC', RECARVE_INSTRUCTION_LIMIT='100000000000')
+          expected = (str(sum(range(600000)))+'\n').encode()
+          passed = True
+          rows = []
+          for role,cmd in [('native',[assets['linux-native']]),('baseline',['baseline/target/release/recarve','run',assets['guest']]),('candidate',['target/release/recarve','run',assets['guest']])]:
+              stdout,stderr = out/(role+'.stdout'),out/(role+'.stderr')
+              s = run_posix(cmd+case['jq_args'],cwd=root,env=env,stdin_path=fixture,stdout_path=stdout,stderr_path=stderr,timeout_seconds=900)
+              ok = s.status=='completed' and s.exit_status==0 and s.error is None and stdout.read_bytes()==expected and stderr.read_bytes()==b''
+              rows.append(dict(role=role,status=s.status,exit_status=s.exit_status,seconds=s.duration_ns/1e9 if s.duration_ns else None,peak_bytes=s.peak_memory_bytes,correct=ok))
+              (out/'report.json').write_text(json.dumps(rows,indent=2))
+              with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f: print(rows[-1],file=f)
+              passed &= ok
+          sys.exit(0 if passed else 1)
+          PY
+      - name: Sample baseline CPU on the same input
+        if: always() && hashFiles('aggregate.jsonl') != ''
+        shell: bash
+        run: |
+          perf_path=$(find /usr/lib/linux-tools -type f -name perf 2>/dev/null | sort -V | tail -1) || true
+          if [ -z "$perf_path" ]; then
+            sudo apt-get install -y linux-tools-generic
+            perf_path=$(find /usr/lib/linux-tools -type f -name perf | sort -V | tail -1)
+          fi
+          set +e
+          sudo "$perf_path" record -F 99 -e cpu-clock:u -o /tmp/recarve-perf.data -- \
+            timeout 20s env RECARVE_INSTRUCTION_LIMIT=100000000000 \
+            baseline/target/release/recarve run ./jq-macos-arm64 -n 'reduce inputs as $r (0; . + $r.value)' \
+            < aggregate.jsonl > /dev/null
+          set -e
+          sudo "$perf_path" report -i /tmp/recarve-perf.data --stdio --no-children --sort dso,symbol > evidence/baseline-profile.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rolling-aggregate
+          path: evidence/
