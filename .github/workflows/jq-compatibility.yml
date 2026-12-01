@@ -33,7 +33,7 @@ jobs:
           test "$(uname -m)" = arm64
           mkdir -p jq-release
           curl --fail --silent --show-error --location --retry 3 \
-            https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-macos-arm64 \
+            "https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-macos-arm64?run=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
             --output jq-release/jq-macos-arm64
           chmod u+x jq-release/jq-macos-arm64
       - name: Check out release test sources

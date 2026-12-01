@@ -1,9 +1,6 @@
 name: Measure rolling jq runtime candidate
 on:
   workflow_dispatch:
-  push:
-    branches: [test]
-    paths: ['.github/workflows/jq-rolling.yml']
 permissions:
   contents: read
 jobs:
