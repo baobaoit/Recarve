@@ -12,6 +12,20 @@ Task IDs and checkmarks carry forward from earlier work. Open tasks use `[ ]`. `
 
 Field citations use the exact field names or semantic field labels listed under each linked entity in `data-model.md`; labels containing spaces are intentional. The data model remains the canonical source of field constraints. Schema-wide UTF-8/version/hash/path/UTC conventions apply to all implemented records.
 
+## Current status
+
+**15 of 37 tasks complete.** T001–T014 and T016 cover the baseline audit, benchmark setup, process adapters, collector, calibration and freeze tooling, and single-batch diagnostics. The collector verifies the registry baseline and vendored candidate against their own lockfile identities. On revision `303795d`, Python unittest discovery passed 67 tests and skipped 3 on Windows.
+
+**Calibration is the acceptance gate (T015).** The recorded three-host runs have yet to produce a workload set that satisfies the one-second large-case native minimum, completes correctly on the original baseline, and fits the runner budgets. The manifest remains unfrozen. Rolling measurements are diagnostic evidence.
+
+| Remaining work | Tasks | What can happen now |
+| --- | --- | --- |
+| Baseline feasibility | T015 | Screen representative cases against the original baseline and native jq. Freeze after all three hosts meet the documented gates. |
+| Vendored Unicorn behavior | T022 | Add the focused instruction-count test and gather cross-host and native reference replay evidence. |
+| Startup and acceptance tooling | T024, T026, T028–T033 | Verify startup collection, integrate the existing startup and pair calculations, and finish the compatibility reader, workflows and guide using synthetic evidence. |
+| Profile and measure the candidate | T017–T021, T023, T025, T027 | Use frozen workloads for processing and startup comparisons. Keep runtime changes supported by profiles and measurements. |
+| Final acceptance and verification | T034–T037 | Run both batches per host, verify the final candidate and guide, and record the acceptance outcome. |
+
 ## Phase 1: Setup (Shared Infrastructure)
 
 **Purpose**: Establish immutable baseline and benchmark interfaces before runtime changes. Paths are repository-relative. Generated binaries, input data, profiles and reports live under `target/jq-benchmark/`.
@@ -49,9 +63,8 @@ Acceptance scenarios in the spec require behavioral and performance validation. 
   - Evidence: all five Windows lifecycle tests passed in [job 141973932021](https://github.com/baobaoit/Recarve/actions/runs/46454580520/job/141973932021).
 
 - [x] T009 Implement complete fresh-process sampling in `scripts/jq_benchmark.py`: initial/warm-up/measured phases, fixed sample count, sequential three-role execution, all six ordering permutations and failure states; both Recarve roles receive identical frozen limits. Canonical fields in [data-model.md](data-model.md#sample): `Sample.sample_id`, `Sample.case_id`, `Sample.role`, `Sample.batch_id`, `Sample.phase`, `Sample.round_index`, `Sample.execution_order`, `Sample.started_at`, `Sample.execution status`, `Sample.error details`.
-  - Blocker fix implemented: `collect` keeps the baseline lockfile pinned to the manifest and validates the candidate's recorded lockfile hash against `Cargo.lock` from the required full candidate commit SHA. Python tests cover distinct valid lockfile hashes and candidate revision/hash failures. T009 remains open for its sampling requirements.
+  - `collect` keeps the baseline lockfile pinned to the manifest and validates the candidate's recorded lockfile hash against `Cargo.lock` from its full commit SHA. Python tests cover distinct valid lockfile hashes and candidate revision/hash failures.
   - Exercise `collect` with fixtures or stubbed process execution using distinct valid role lockfiles. Check that both hashes reach `results.json`. Check that missing or short `--candidate-ref`, an invalid baseline digest, a mismatched candidate digest, and a wrong or unavailable candidate commit prevent sample launch.
-  - Check one initial, the declared warm-ups and all measured rounds in the report. Verify the three role invocations per round, all six declared order permutations, and identical timeout and guest instruction limit for both Recarve roles. Retain failure rows and close T009 when the collector path is verified.
   - Evidence: controlled `collect` tests verify 1/3/10 samples per role, all six measured orderings, identical frozen timeout/instruction limits, distinct valid baseline/candidate lockfile hashes, and retained failed rows.
 
 - [x] T010 Implement exact stdout/stderr/exit verification for every sample in `scripts/jq_benchmark.py`; use the host-native portable reference or declared pinned Apple Silicon reference, retain failed samples, and apply only the explicit Windows --binary adaptation. Canonical fields in [data-model.md](data-model.md#sample): `Sample.stdout/stderr artifact paths and hashes`, `Sample.correctness status`.
@@ -137,11 +150,13 @@ Acceptance scenarios in the spec require behavioral and performance validation. 
 US2 verification can run after the foundation without US1 optimizations. Final combined evidence uses the same candidate revision as the other stories.
 
 - [ ] T024 [US2] Verify and complete startup collection in `scripts/jq_benchmark.py` and `scripts/benchmark_process.py` so each short command includes spawn, loading, processing, output and exit, with distinct initial and warmed fresh-process phases. Exercise very short durations and declared cache conditions without rounding or claiming cold filesystem caches.
+  - Progress: the shared collector records phases and integer nanoseconds, and the synthetic startup summary test checks short durations in each phase. Still exercise a startup case through `collect` and verify the serialized timings and phase labels.
   - Use controlled startup samples to check [data-model.md](data-model.md#sample) fields `Sample.phase` and `Sample.duration_ns`. Verify that a short positive duration survives serialization and that reports retain initial and warm-up observations separately from measured samples.
 
 - [ ] T025 [US2] Profile short invocations and evaluate supported startup changes in `src/executable.rs` and `src/libsystem.rs`; retain only evidence-supported improvements that preserve executable validation, fixups, runtime installation, stack/argument setup and instruction limits. Coordinate the shared bridge file with US1 dispatch/I/O work.
 
 - [ ] T026 [US2] Implement the separate startup summary in `scripts/jq_benchmark.py` with native added milliseconds, initial versus warmed distributions and short-case regression results, keeping startup cases outside processing geometric means.
+  - Progress: `summarize_startup` in `scripts/jq_benchmark_stats.py` calculates these values and has a focused test. Wire its results into the CLI comparison report and exercise that output end to end.
 
 - [ ] T027 [US2] Run the startup acceptance scenarios on all three hosts and retain complete fresh-process outputs/measurements under `target/jq-benchmark/us2/`; resolve correctness or >10% baseline regressions and record progress toward the native startup goal.
 
@@ -154,6 +169,7 @@ US2 verification can run after the foundation without US1 optimizations. Final c
 **Independent Test**: Use complete synthetic reports with valid registry baseline and vendor candidate identities. Equal synthetic timing data must fail the speedup gate. Missing, mismatched or unstable reports must produce a nonzero result. Then collect two real batches per host and verify artifact identities, statistical gates, compatibility and reproduction metadata.
 
 - [ ] T028 [US3] Implement two-batch completeness, identity and stability validation in `scripts/jq_benchmark.py`: require the same manifest/executable identities, matching host conditions, correct full inventory and no selective sample retries. Add exact-boundary, mismatched-identity, missing-sample and unstable-batch regressions in `scripts/test_jq_benchmark.py` following [data-model.md](data-model.md#validation-and-calculations).
+  - Progress: `validate_batch_pair` in `scripts/jq_benchmark_stats.py` compares two supplied reports. Focused tests cover the 10% drift boundary, mismatched executable provenance, missing samples and unstable timings. Still wire the helper into the CLI, enforce the full host matrix, and limit stability calculations to comparable evidence.
   - Include `unicorn_source` and the per-role lockfile digest when comparing identities across A and B. Cover the expected registry baseline plus vendored candidate, a different vendor tree or executable across batches, and missing provenance in new acceptance evidence.
   - Use the T011 reader before pairing. Require exactly one A and one B for each target platform, then compare those batches against the canonical [data-model.md](data-model.md#measurementbatch) fields `MeasurementBatch.batch_id`, `MeasurementBatch.manifest identities`, `MeasurementBatch.host identity` and `MeasurementBatch.executable identities`. Apply the drift calculation only to comparable measurements.
 
@@ -175,6 +191,7 @@ US2 verification can run after the foundation without US1 optimizations. Final c
   - Add explicit runtime checkout inputs to both reusable workflows. Pass the baseline and candidate SHAs independently. Publish revision- and attempt-specific artifacts, or share one pinned Apple Silicon reference for both runtime replays. Verify the intended revision and reference identities in the evidence index before evaluating compatibility.
 
 - [ ] T033 [P] [US3] Document report inspection, full paired retries, immutable identifiers, per-platform peak-memory metric kinds and reproduction commands in `specs/002-optimize-jq-performance/quickstart.md`; preserve prior attempts and prohibit selecting favorable samples.
+  - Progress: the guide has planned summarize commands, artifact inspection and paired retry instructions. Finish the platform metric and sample selection guidance and check the examples against the implemented acceptance interface.
 
 - [ ] T034 [US3] Execute two complete acceptance batches on each host through `.github/workflows/jq-performance.yml`; validate synthetic failure cases and real interrupted/unstable-report handling through `scripts/jq_benchmark.py`, retain all evidence under `target/jq-benchmark/acceptance/` plus CI artifacts, and confirm missing/invalid evidence exits nonzero.
   - Verify the workflow inputs, executable artifact hashes and compatibility revisions before dispatch. Retain both complete batches per host and the final summary. When a host pair is unstable, retain the failed attempt and rerun both batches for that host.
