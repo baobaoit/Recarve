@@ -6,6 +6,10 @@ on:
         type: boolean
         description: Sample the baseline without running the timed comparison
         default: false
+      count_hook_candidate:
+        type: boolean
+        description: Build the candidate with the experimental Unicorn instruction counter patch
+        default: false
 permissions:
   contents: read
 jobs:
@@ -24,13 +28,41 @@ jobs:
           components: rustfmt
       - run: sudo apt-get update && sudo apt-get install -y cmake libclang-dev
       - run: cargo fmt --all -- --check && cargo test --locked
-      - run: cargo build --release --locked && cargo build --release --locked --manifest-path baseline/Cargo.toml
+      - name: Build pinned release baseline
+        run: cargo build --release --locked --manifest-path baseline/Cargo.toml
+      - name: Build default release candidate
+        if: ${{ !inputs.profile_only && !inputs.count_hook_candidate }}
+        run: cargo build --release --locked
+      - name: Build and check experimental count hook
+        if: ${{ !inputs.profile_only && inputs.count_hook_candidate }}
+        shell: bash
+        run: |
+          mkdir -p evidence
+          curl --fail --silent --show-error --location --retry 3 \
+            https://static.crates.io/crates/unicorn-engine-sys/unicorn-engine-sys-2.1.5.crate \
+            -o "$RUNNER_TEMP/unicorn-engine-sys.crate"
+          echo "685282714d35a6fbfed0ae14d81bb11c91838bc7a165cac778321679a7bb91d8  $RUNNER_TEMP/unicorn-engine-sys.crate" | sha256sum --check
+          tar xf "$RUNNER_TEMP/unicorn-engine-sys.crate" -C "$RUNNER_TEMP"
+          unicorn_src="$RUNNER_TEMP/unicorn-engine-sys-2.1.5"
+          patch -d "$unicorn_src" -p1 < benchmarks/jq/experiments/unicorn-count-hook.patch
+          cargo fetch --locked
+          cargo --config "patch.crates-io.unicorn-engine-sys.path='$unicorn_src'" build --release --offline
+          git diff -- Cargo.lock > evidence/candidate-lock.patch
+          sha256sum benchmarks/jq/experiments/unicorn-count-hook.patch \
+            baseline/target/release/recarve target/release/recarve > evidence/build-hashes.txt
+          for build in baseline/target target; do
+            lib=$(find "$build/release/build" -path '*/out/build/libunicorn.so' -print -quit)
+            lib_dir=$(realpath "$(dirname "$lib")")
+            cc -I "$unicorn_src/include" benchmarks/jq/experiments/check-unicorn-count.c \
+              -L "$lib_dir" -Wl,-rpath,"$lib_dir" -lunicorn -o "$RUNNER_TEMP/check-unicorn-count"
+            "$RUNNER_TEMP/check-unicorn-count" | tee -a evidence/count-check.txt
+          done
       - name: Compare complete aggregate invocations
         shell: bash
         env:
           PROFILE_ONLY: ${{ inputs.profile_only }}
         run: |
-          mkdir evidence
+          mkdir -p evidence
           python - <<'PY'
           import hashlib, json, os, pathlib, sys, urllib.request
           sys.path[:0] = ['scripts', 'benchmarks/jq']
@@ -50,7 +82,8 @@ jobs:
           for key in ('linux-native','guest'):
               a = draft['asset_records'][key]
               dest = root/a['filename']
-              urllib.request.urlretrieve('https://github.com/jqlang/jq/releases/download/jq-1.8.1/'+dest.name,dest)
+              url = 'https://github.com/jqlang/jq/releases/download/jq-1.8.1/' + dest.name
+              urllib.request.urlretrieve(url + '?run=' + os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT'], dest)
               assert hashlib.sha256(dest.read_bytes()).hexdigest() == a['sha256']
               dest.chmod(0o755)
               assets[key] = str(dest)
@@ -71,7 +104,7 @@ jobs:
           sys.exit(0 if passed else 1)
           PY
       - name: Sample baseline CPU on the same input
-        if: always() && hashFiles('aggregate.jsonl') != ''
+        if: always() && inputs.profile_only && hashFiles('aggregate.jsonl') != ''
         shell: bash
         run: |
           perf_path=$(find -L /usr/lib/linux-tools -type f -name perf 2>/dev/null | sort -V | tail -1) || true
@@ -90,5 +123,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: rolling-aggregate
+          name: rolling-aggregate-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: evidence/

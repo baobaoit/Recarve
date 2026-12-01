@@ -1,0 +1,24 @@
+diff --git a/uc.c b/uc.c
+index 75b89a0..2963aa8 100644
+--- a/uc.c
++++ b/uc.c
+@@ -2127,8 +2127,17 @@ void helper_uc_tracecode(int32_t size, uc_hook_idx index, void *handle,
+         revert_uc_emu_stop(uc);
+     }
+
+-    for (cur = uc->hook[index].head;
+-         cur != NULL && (hook = (struct hook *)cur->data); cur = cur->next) {
++    cur = uc->hook[index].head;
++    // The built-in count hook is inserted first. Its ordinary invocation
++    // increments the counter without changing JIT state or calling guest code.
++    if (index == UC_HOOK_CODE_IDX && size > 0 && !not_allow_stop &&
++        cur && uc->count_hook && (uc_hook)cur->data == uc->count_hook &&
++        !((struct hook *)cur->data)->to_delete && uc->emu_counter < uc->emu_count) {
++        ++uc->emu_counter;
++        cur = cur->next;
++    }
++
++    for (; cur != NULL && (hook = (struct hook *)cur->data); cur = cur->next) {
+         if (hook->to_delete) {
+             continue;
+         }
