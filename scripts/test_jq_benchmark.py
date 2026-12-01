@@ -2,6 +2,7 @@
 
 import copy
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -108,6 +109,49 @@ class ManifestTests(unittest.TestCase):
             loaded = jq_benchmark.read_build_metadata(path)
             with self.assertRaisesRegex(ValueError, "revision mismatch"):
                 jq_benchmark.validate_baseline_identity(self.manifest, loaded)
+
+    def test_candidate_identity_accepts_its_own_committed_lockfile(self) -> None:
+        revision = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, check=True,
+        ).stdout.decode("ascii").strip()
+        lockfile = subprocess.run(
+            ["git", "show", f"{revision}:Cargo.lock"], cwd=ROOT, capture_output=True, check=True,
+        ).stdout
+        candidate_hash = hashlib.sha256(lockfile).hexdigest()
+        metadata = {"source_sha": revision, "lockfile_sha256": candidate_hash}
+
+        jq_benchmark.validate_candidate_identity(ROOT, revision, metadata)
+
+        self.assertNotEqual(self.manifest["baseline_runtime"]["lockfile_sha256"], candidate_hash)
+
+    def test_candidate_identity_rejects_revision_and_lockfile_mismatches(self) -> None:
+        revision = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, check=True,
+        ).stdout.decode("ascii").strip()
+        lockfile = subprocess.run(
+            ["git", "show", f"{revision}:Cargo.lock"], cwd=ROOT, capture_output=True, check=True,
+        ).stdout
+        metadata = {"source_sha": revision, "lockfile_sha256": hashlib.sha256(lockfile).hexdigest()}
+
+        with self.assertRaisesRegex(ValueError, "revision mismatch"):
+            jq_benchmark.validate_candidate_identity(ROOT, "1" * 40, metadata)
+        metadata["lockfile_sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "lockfile hash differs"):
+            jq_benchmark.validate_candidate_identity(ROOT, revision, metadata)
+
+    def test_candidate_identity_requires_an_available_full_commit_sha(self) -> None:
+        metadata = {"source_sha": "a" * 40, "lockfile_sha256": "b" * 64}
+        with self.assertRaisesRegex(ValueError, "full lowercase commit SHA"):
+            jq_benchmark.validate_candidate_identity(ROOT, "abc123", metadata)
+        with self.assertRaisesRegex(ValueError, "not an available commit"):
+            jq_benchmark.validate_candidate_identity(ROOT, "a" * 40, metadata)
+
+    def test_collect_parser_requires_candidate_ref(self) -> None:
+        parser = jq_benchmark.build_parser()
+        output = io.StringIO()
+        with mock.patch("sys.stdout", output), self.assertRaises(SystemExit):
+            parser.parse_args(["collect", "--help"])
+        self.assertIn("--candidate-ref", output.getvalue())
 
     def test_executable_hash_is_checked_before_version_execution(self) -> None:
         path = Path(sys.executable)

@@ -50,6 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_path(collect, "--native")
     add_path(collect, "--baseline")
     add_path(collect, "--candidate")
+    collect.add_argument("--candidate-ref", required=True, help="full commit SHA used to build the candidate")
     add_path(collect, "--guest")
     collect.add_argument("--batch", choices=("A", "B"), required=True)
     add_path(collect, "--report")
@@ -274,6 +275,31 @@ def validate_baseline_identity(manifest: dict, metadata: dict, batch_identity: d
         raise ValueError(f"baseline runtime revision mismatch: expected {expected}, got {metadata['source_sha']}")
     if batch_identity is not None and metadata != batch_identity:
         raise ValueError("batch build identity changed")
+
+
+def validate_candidate_identity(repository: Path, revision: str, metadata: dict) -> None:
+    """Check candidate metadata against the candidate commit and its committed lockfile."""
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("candidate ref must be a full lowercase commit SHA")
+    if metadata["source_sha"] != revision:
+        raise ValueError(f"candidate runtime revision mismatch: expected {revision}, got {metadata['source_sha']}")
+
+    commit = subprocess.run(
+        ["git", "cat-file", "-t", revision], cwd=repository,
+        capture_output=True, check=False,
+    )
+    if commit.returncode != 0 or commit.stdout.strip() != b"commit":
+        raise ValueError(f"candidate ref is not an available commit: {revision}")
+
+    lockfile = subprocess.run(
+        ["git", "show", f"{revision}:Cargo.lock"], cwd=repository,
+        capture_output=True, check=False,
+    )
+    if lockfile.returncode != 0:
+        raise ValueError(f"cannot read Cargo.lock from candidate commit {revision}")
+    digest = hashlib.sha256(lockfile.stdout).hexdigest()
+    if metadata["lockfile_sha256"] != digest:
+        raise ValueError("candidate metadata lockfile hash differs from candidate commit Cargo.lock")
 
 
 def _generator_revision(generator: Path) -> str:
@@ -702,8 +728,10 @@ def collect(args: argparse.Namespace) -> int:
     for label, metadata in (("baseline", base_meta), ("candidate", cand_meta)):
         if not re.match(r"^rustc 1\.90\.0(?:\s|$)", metadata["rustc_version"]):
             raise ValueError(f"{label} build must use Rust 1.90.0")
-        if metadata["lockfile_sha256"] != manifest["baseline_runtime"]["lockfile_sha256"]:
-            raise ValueError(f"{label} lockfile hash mismatch")
+    if base_meta["lockfile_sha256"] != manifest["baseline_runtime"]["lockfile_sha256"]:
+        raise ValueError("baseline lockfile hash mismatch")
+    repository = Path(__file__).resolve().parents[1]
+    validate_candidate_identity(repository, args.candidate_ref, cand_meta)
     if base_meta != cand_meta and base_meta.get("host") != cand_meta.get("host"):
         raise ValueError("baseline and candidate build metadata host differs")
     expected_asset = {"Linux": "linux-native", "Windows": "windows-native", "Darwin": "intel-macos-native"}[host["platform"]]

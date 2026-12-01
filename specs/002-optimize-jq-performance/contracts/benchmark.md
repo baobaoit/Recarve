@@ -36,11 +36,14 @@ Require all categories/sizes/startup cases, consistent inputs and asset identiti
 python scripts/jq_benchmark.py collect
   --manifest <manifest.json> --inputs <directory>
   --native <host-native-jq> --baseline <pre-change-recarve>
-  --candidate <optimized-recarve> --guest <jq-macos-arm64>
+  --candidate <optimized-recarve> --candidate-ref <full-candidate-commit-sha>
+  --guest <jq-macos-arm64>
   --batch A|B --report <new-directory>
 ```
 
 Require the frozen manifest, verified executable/build metadata, correct host architecture and an unused report directory. Initial and warm-up counts plus measured sample count come from the manifest. A and B are complete independent batches. Each batch runs all three roles sequentially on the same runner instance. Cycle all six permutations of native/baseline/candidate across rounds to distribute ordering bias.
+
+The baseline source revision and lockfile hash must match the frozen manifest. Pass the candidate's full commit SHA with `--candidate-ref`. The collector checks that the candidate metadata names this commit and that its lockfile hash matches the committed `Cargo.lock` bytes from that commit. The candidate commit must exist in the collector's local Git object database. Baseline and candidate lockfile hashes may differ.
 
 Timed boundaries start immediately before process creation and end after process completion and required file output closure. Windows includes suspended launch, job assignment and resume in elapsed time. No build/download, correctness hashing or fixture generation is included. The initial sample is a fresh process with recorded cache conditions; it is not claimed to have cold OS caches. Warm-ups also use fresh processes, so per-process engine startup remains measured.
 

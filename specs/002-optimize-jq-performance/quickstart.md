@@ -1,6 +1,6 @@
 # Quickstart: Validate jq Performance Improvements
 
-This guide describes the proposed interfaces after implementation. Planning alone does not create the benchmark commands or demonstrate a speedup. See [the command contract](contracts/benchmark.md) and [data model](data-model.md).
+This guide documents the benchmark commands and the evidence required to evaluate a speedup. See [the command contract](contracts/benchmark.md) and [data model](data-model.md).
 
 ## Prerequisites
 
@@ -19,7 +19,7 @@ cargo +RUST_VERSION build --manifest-path ../recarve-baseline/Cargo.toml --relea
 cargo +RUST_VERSION build --manifest-path ../recarve-candidate/Cargo.toml --release --locked --target-dir target/jq-benchmark/build-candidate
 ```
 
-Executable paths are `target/jq-benchmark/build-baseline/release/recarve` and `target/jq-benchmark/build-candidate/release/recarve`, with `.exe` on Windows. Hash both files and record revision, toolchain, profile and lockfile identities in collection metadata. Use a working directory at the tooling candidate checkout for the following commands.
+Executable paths are `target/jq-benchmark/build-baseline/release/recarve` and `target/jq-benchmark/build-candidate/release/recarve`, with `.exe` on Windows. Hash both files and record revision, toolchain, profile and lockfile identities in collection metadata. Keep the full candidate commit available in the local Git object database. Use its SHA as `CANDIDATE_SHA` and run the following commands from the tooling candidate checkout.
 
 ## Calibrate and freeze before optimization
 
@@ -59,8 +59,8 @@ Regenerate input files from the frozen manifest and verify hashes. For each batc
 
 ```text
 python benchmarks/jq/generate_inputs.py --manifest benchmarks/jq/manifest.json --output target/jq-benchmark/inputs
-python scripts/jq_benchmark.py collect --manifest benchmarks/jq/manifest.json --inputs target/jq-benchmark/inputs --native NATIVE_JQ --baseline BASELINE --candidate CANDIDATE --guest GUEST_JQ --batch A --report target/jq-benchmark/HOST-A
-python scripts/jq_benchmark.py collect --manifest benchmarks/jq/manifest.json --inputs target/jq-benchmark/inputs --native NATIVE_JQ --baseline BASELINE --candidate CANDIDATE --guest GUEST_JQ --batch B --report target/jq-benchmark/HOST-B
+python scripts/jq_benchmark.py collect --manifest benchmarks/jq/manifest.json --inputs target/jq-benchmark/inputs --native NATIVE_JQ --baseline BASELINE --candidate CANDIDATE --candidate-ref CANDIDATE_SHA --guest GUEST_JQ --batch A --report target/jq-benchmark/HOST-A
+python scripts/jq_benchmark.py collect --manifest benchmarks/jq/manifest.json --inputs target/jq-benchmark/inputs --native NATIVE_JQ --baseline BASELINE --candidate CANDIDATE --candidate-ref CANDIDATE_SHA --guest GUEST_JQ --batch B --report target/jq-benchmark/HOST-B
 ```
 
 Run both batches on every host. Expected artifacts include raw initial/warm-up/measured samples, exact output captures, identities, and per-process peak-memory metrics for large cases. Every measured sample must pass correctness. Acceptance requires stable batches and all identities/conditions matching the contract. Initial samples describe observed cache state without claiming a cold filesystem cache.
