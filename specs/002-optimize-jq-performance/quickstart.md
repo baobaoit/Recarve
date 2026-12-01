@@ -43,6 +43,14 @@ The workflow's `filter-probe` mode repeats the 350,000-record filter (34,661,450
 
 For a completed, exact-output probe, the filter's projected time in one batch with the baseline standing in for the candidate is `14 × (native median + 2 × baseline time)`. This estimate covers only the filter. A complete projection includes all other cases and runner overhead. If the baseline does not complete in the probe, keep the measured timeout or instruction failure and leave the estimate unset.
 
+Run a rolling Linux comparison of an experimental Unicorn instruction counter with the 600,000-record aggregate.
+
+```bash
+gh workflow run jq-rolling.yml --ref test -f unicorn_candidate=inline-count
+```
+
+Choose `count-hook` to test the shorter callback path, `inline-count` to test counting in translated ARM64 code, or `stock` to build the candidate from the repository's normal locked dependencies. Each experimental build checks instruction limits and bounded callbacks before running a single complete aggregate process per role on the same runner. Compare exact output and memory alongside time. Treat results from this workflow as diagnostics until the paired acceptance batches are available.
+
 Once T015 is complete, use T017 profiles to decide which runtime changes to try. Inspect allocator scans and guest memory range validation first for the large filter. Compare their measured share against guest execution, bridge dispatch, and output writes. If scans dominate, evaluate free span tracking (T018) or reuse of mapping metadata within one operation (T019) independently. If output writes or dispatch dominate, evaluate their corresponding candidates (T021 or T020). Keep each candidate only after it matches the reference output and improves the frozen workloads within the memory and regression limits.
 
 ## Collect paired batches

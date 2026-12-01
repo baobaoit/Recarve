@@ -6,10 +6,14 @@ on:
         type: boolean
         description: Sample the baseline without running the timed comparison
         default: false
-      count_hook_candidate:
-        type: boolean
-        description: Build the candidate with the experimental Unicorn instruction counter patch
-        default: false
+      unicorn_candidate:
+        type: choice
+        description: Choose an experimental Unicorn instruction counter for the candidate
+        default: stock
+        options:
+          - stock
+          - count-hook
+          - inline-count
 permissions:
   contents: read
 jobs:
@@ -31,24 +35,31 @@ jobs:
       - name: Build pinned release baseline
         run: cargo build --release --locked --manifest-path baseline/Cargo.toml
       - name: Build default release candidate
-        if: ${{ !inputs.profile_only && !inputs.count_hook_candidate }}
+        if: ${{ !inputs.profile_only && inputs.unicorn_candidate == 'stock' }}
         run: cargo build --release --locked
-      - name: Build and check experimental count hook
-        if: ${{ !inputs.profile_only && inputs.count_hook_candidate }}
+      - name: Build and check experimental instruction counter
+        if: ${{ !inputs.profile_only && inputs.unicorn_candidate != 'stock' }}
         shell: bash
+        env:
+          UNICORN_CANDIDATE: ${{ inputs.unicorn_candidate }}
         run: |
           mkdir -p evidence
+          case "$UNICORN_CANDIDATE" in
+            count-hook) patch_file=benchmarks/jq/experiments/unicorn-count-hook.patch ;;
+            inline-count) patch_file=benchmarks/jq/experiments/unicorn-inline-count.patch ;;
+            *) exit 2 ;;
+          esac
           curl --fail --silent --show-error --location --retry 3 \
             https://static.crates.io/crates/unicorn-engine-sys/unicorn-engine-sys-2.1.5.crate \
             -o "$RUNNER_TEMP/unicorn-engine-sys.crate"
           echo "685282714d35a6fbfed0ae14d81bb11c91838bc7a165cac778321679a7bb91d8  $RUNNER_TEMP/unicorn-engine-sys.crate" | sha256sum --check
           tar xf "$RUNNER_TEMP/unicorn-engine-sys.crate" -C "$RUNNER_TEMP"
           unicorn_src="$RUNNER_TEMP/unicorn-engine-sys-2.1.5"
-          patch -d "$unicorn_src" -p1 < benchmarks/jq/experiments/unicorn-count-hook.patch
+          patch -d "$unicorn_src" -p1 < "$patch_file"
           cargo fetch --locked
           cargo --config "patch.crates-io.unicorn-engine-sys.path='$unicorn_src'" build --release --offline
           git diff -- Cargo.lock > evidence/candidate-lock.patch
-          sha256sum benchmarks/jq/experiments/unicorn-count-hook.patch \
+          sha256sum "$patch_file" \
             baseline/target/release/recarve target/release/recarve > evidence/build-hashes.txt
           for build in baseline/target target; do
             lib=$(find "$build/release/build" -path '*/out/build/libunicorn.so' -print -quit)

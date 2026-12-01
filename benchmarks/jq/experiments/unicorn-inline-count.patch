@@ -1,0 +1,70 @@
+--- a/qemu/target/arm/translate-a64.c
++++ b/qemu/target/arm/translate-a64.c
+@@ -14502,6 +14502,52 @@
+     return false;
+ }
+
++/* Fast path for the built-in count hook on a 64-bit host. */
++static bool gen_count_only(CPUARMState *env, uint64_t pc)
++{
++    uc_engine *uc = env->uc;
++    struct list_item *head = uc->hook[UC_HOOK_CODE_IDX].head;
++    if (sizeof(size_t) != sizeof(uint64_t) || !uc->count_hook ||
++        !head || (uc_hook)head->data != uc->count_hook ||
++        !HOOK_BOUND_CHECK((struct hook *)head->data, pc) ||
++        _hook_exists_bounded(head->next, pc)) {
++        return false;
++    }
++
++    TCGContext *tcg_ctx = uc->tcg_ctx;
++    TCGv_ptr engine = tcg_const_local_ptr(tcg_ctx, uc);
++    TCGv_ptr neg = tcg_const_local_ptr(tcg_ctx, cpu_neg(uc->cpu));
++    TCGv_i32 flag = tcg_temp_new_i32(tcg_ctx);
++    TCGv_i64 counter = tcg_temp_local_new_i64(tcg_ctx);
++    TCGv_i64 limit = tcg_temp_new_i64(tcg_ctx);
++    TCGLabel *slow = gen_new_label(tcg_ctx);
++    TCGLabel *done = gen_new_label(tcg_ctx);
++
++    tcg_gen_ld8u_i32(tcg_ctx, flag, engine, offsetof(uc_engine, stop_request));
++    tcg_gen_brcondi_i32(tcg_ctx, TCG_COND_NE, flag, 0, slow);
++    tcg_gen_ld_i32(tcg_ctx, flag, neg, offsetof(CPUNegativeOffsetState, icount_decr));
++    tcg_gen_brcondi_i32(tcg_ctx, TCG_COND_LT, flag, 0, slow);
++
++    tcg_gen_ld_i64(tcg_ctx, counter, engine, offsetof(uc_engine, emu_counter));
++    tcg_gen_addi_i64(tcg_ctx, counter, counter, 1);
++    tcg_gen_ld_i64(tcg_ctx, limit, engine, offsetof(uc_engine, emu_count));
++    tcg_gen_brcond_i64(tcg_ctx, TCG_COND_GTU, counter, limit, slow);
++    tcg_gen_st_i64(tcg_ctx, counter, engine, offsetof(uc_engine, emu_counter));
++    tcg_gen_br(tcg_ctx, done);
++
++    gen_set_label(tcg_ctx, slow);
++    gen_uc_tracecode(tcg_ctx, 4, UC_HOOK_CODE_IDX, uc, pc);
++    check_exit_request(tcg_ctx);
++    gen_set_label(tcg_ctx, done);
++
++    tcg_temp_free_i64(tcg_ctx, limit);
++    tcg_temp_free_i64(tcg_ctx, counter);
++    tcg_temp_free_i32(tcg_ctx, flag);
++    tcg_temp_free_ptr(tcg_ctx, neg);
++    tcg_temp_free_ptr(tcg_ctx, engine);
++    return true;
++}
++
+ /* C3.1 A64 instruction index by encoding */
+ static void disas_a64_insn(CPUARMState *env, DisasContext *s)
+ {
+@@ -14520,9 +14566,11 @@
+         TCGContext *tcg_ctx = env->uc->tcg_ctx;
+         gen_a64_set_pc_im(tcg_ctx, s->pc_curr);
+
+-        gen_uc_tracecode(tcg_ctx, 4, UC_HOOK_CODE_IDX, env->uc, s->pc_curr);
+-        // the callback might want to stop emulation immediately
+-        check_exit_request(tcg_ctx);
++        if (!gen_count_only(env, s->pc_curr)) {
++            gen_uc_tracecode(tcg_ctx, 4, UC_HOOK_CODE_IDX, env->uc, s->pc_curr);
++            // The callback might want to stop emulation immediately.
++            check_exit_request(tcg_ctx);
++        }
+     }
+
+     s->fp_access_checked = false;
