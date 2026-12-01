@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from itertools import permutations
 import json
 import os
 import platform
@@ -16,6 +17,7 @@ import time
 import uuid
 
 from benchmark_process import run_posix
+from jq_benchmark_stats import diagnose_batch
 
 
 def add_path(parser: argparse.ArgumentParser, name: str, *, required: bool = True, action: str | None = None) -> None:
@@ -84,20 +86,26 @@ def validate_manifest(manifest: object, *, require_frozen: bool = False) -> list
     for field in required:
         if field not in manifest:
             errors.append(f"missing required field: {field}")
-    if manifest.get("schema_version") != 1:
+    if type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 1:
         errors.append("unsupported schema_version; expected 1")
     if manifest.get("state") not in ("draft", "calibrated", "frozen"):
         errors.append("state must be draft, calibrated, or frozen")
     if require_frozen and manifest.get("state") != "frozen":
         errors.append("acceptance requires a frozen manifest")
-    if not isinstance(manifest.get("jq_version"), str) or not manifest.get("jq_version"):
-        errors.append("jq_version must be a non-empty string")
+    if manifest.get("jq_version") != "1.8.1":
+        errors.append("jq_version must be the pinned release 1.8.1")
     for field in ("generator_sha256",):
         value = manifest.get(field)
         if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
             errors.append(f"{field} must be a lowercase SHA-256 digest")
     if not isinstance(manifest.get("generator_revision"), str) or not re.fullmatch(r"[0-9a-f]{40}", manifest.get("generator_revision", "")):
         errors.append("generator_revision must be a full lowercase commit SHA")
+    toolchain = manifest.get("toolchain_selection")
+    if not isinstance(toolchain, dict) or toolchain.get("rust") != "1.90.0":
+        errors.append("toolchain_selection must pin Rust 1.90.0")
+    environment = manifest.get("environment_allowlist")
+    if not isinstance(environment, dict) or any(not isinstance(value, str) for value in environment.values()):
+        errors.append("environment_allowlist must contain only string values")
     policy = manifest.get("sample_policy")
     if not isinstance(policy, dict) or any(not isinstance(policy.get(k), int) or isinstance(policy.get(k), bool) or policy[k] < n for k, n in (("initial", 1), ("warmup", 3), ("measured", 10))):
         errors.append("sample_policy must include initial>=1, warmup>=3, measured>=10")
@@ -107,8 +115,10 @@ def validate_manifest(manifest: object, *, require_frozen: bool = False) -> list
     elif any(not isinstance(v, dict) or not isinstance(v.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", v["sha256"]) for v in assets.values()):
         errors.append("every asset record must contain a SHA-256 digest")
     baseline = manifest.get("baseline_runtime")
-    if not isinstance(baseline, dict) or not isinstance(baseline.get("revision"), str) or len(baseline["revision"]) != 40:
-        errors.append("baseline_runtime must pin a full 40-character source revision")
+    if (not isinstance(baseline, dict)
+            or not isinstance(baseline.get("revision"), str)
+            or not re.fullmatch(r"[0-9a-f]{40}", baseline["revision"])):
+        errors.append("baseline_runtime must pin a full lowercase 40-character source revision")
     cases = manifest.get("workload_cases")
     if not isinstance(cases, list):
         errors.append("workload_cases must be an array")
@@ -122,8 +132,8 @@ def validate_manifest(manifest: object, *, require_frozen: bool = False) -> list
             errors.append(f"{prefix} must be an object")
             continue
         case_id = case.get("case_id")
-        if not isinstance(case_id, str) or not case_id or case_id in identifiers:
-            errors.append(f"{prefix}.case_id must be unique and non-empty")
+        if not isinstance(case_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", case_id) or case_id in identifiers:
+            errors.append(f"{prefix}.case_id must be unique and non-empty and use lowercase letters, digits or hyphens")
         identifiers.add(case_id if isinstance(case_id, str) else "")
         category, size = case.get("category"), case.get("size_class")
         startup_count += int(category == "startup" and size == "startup")
@@ -131,11 +141,12 @@ def validate_manifest(manifest: object, *, require_frozen: bool = False) -> list
             errors.append(f"{prefix}.category is unsupported")
         if size not in ("startup", "small", "large"):
             errors.append(f"{prefix}.size_class is unsupported")
-        coverage.add((category, size))
+        if isinstance(category, str) and isinstance(size, str):
+            coverage.add((category, size))
         if not isinstance(case.get("jq_args"), list) or not all(isinstance(arg, str) for arg in case["jq_args"]):
             errors.append(f"{prefix}.jq_args must be an array of strings")
         rel = case.get("input_path")
-        if not isinstance(rel, str) or Path(rel).is_absolute() or ".." in Path(rel).parts:
+        if not isinstance(rel, str) or not rel or "\\" in rel or ":" in rel or Path(rel).is_absolute() or ".." in Path(rel).parts:
             errors.append(f"{prefix}.input_path must be a safe relative path")
         digest = case.get("input_sha256")
         if not isinstance(digest, str) or len(digest) != 64:
@@ -156,8 +167,10 @@ def validate_manifest(manifest: object, *, require_frozen: bool = False) -> list
     expected.update({("startup", "startup")})
     if not expected.issubset(coverage):
         errors.append(f"workload coverage missing: {sorted(expected - coverage)}")
-    if startup_count < 3:
+    if startup_count != 3:
         errors.append("workload coverage requires three startup cases")
+    if len(cases) != 15:
+        errors.append("workload coverage requires exactly 15 cases")
     if manifest.get("state") == "frozen":
         expected_id = manifest_id(manifest)
         if manifest.get("manifest_id") != expected_id:
@@ -175,12 +188,15 @@ def validate_manifest(manifest: object, *, require_frozen: bool = False) -> list
             for field in ("expected_exit_status",):
                 if not isinstance(case.get(field), int) or isinstance(case.get(field), bool):
                     errors.append(f"workload_cases[{i}].{field} must be an integer")
-            if "native_windows_args" in case and (not isinstance(case["native_windows_args"], list) or not all(isinstance(x, str) for x in case["native_windows_args"])):
-                errors.append(f"workload_cases[{i}].native_windows_args must be an array of strings")
+            if case.get("native_windows_args", []) not in ([], ["--binary"]):
+                errors.append(f"workload_cases[{i}].native_windows_args must be an empty array or contain only --binary")
             if not isinstance(case.get("reference_hashes"), dict):
                 errors.append(f"workload_cases[{i}].reference_hashes must be an object")
-            if not isinstance(case.get("calibration_duration_ns_by_host"), dict):
+            durations = case.get("calibration_duration_ns_by_host")
+            if not isinstance(durations, dict):
                 errors.append(f"workload_cases[{i}].calibration_duration_ns_by_host must be an object")
+            elif any(type(duration) is not int or duration <= 0 for duration in durations.values()):
+                errors.append(f"workload_cases[{i}].calibration_duration_ns_by_host requires positive integer durations")
     return errors
 
 
@@ -260,6 +276,27 @@ def validate_baseline_identity(manifest: dict, metadata: dict, batch_identity: d
         raise ValueError("batch build identity changed")
 
 
+def _generator_revision(generator: Path) -> str:
+    """Return the commit that last changed the checked-in input generator."""
+    result = subprocess.run(
+        ["git", "log", "-1", "--format=%H", "--", str(generator)],
+        cwd=generator.parents[2], capture_output=True, text=True, check=False,
+    )
+    revision = result.stdout.strip()
+    if result.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("cannot determine checked-in generator revision")
+    return revision
+
+
+def _valid_resource_sample(sample: object, expected_metric: str) -> bool:
+    if not isinstance(sample, dict):
+        return False
+    peak = sample.get("peak_memory_bytes")
+    return (isinstance(peak, int) and not isinstance(peak, bool) and peak > 0
+            and sample.get("memory_metric") == expected_metric
+            and not sample.get("error"))
+
+
 def host_identity() -> dict:
     machine = platform.machine().lower()
     if machine in ("x86_64", "amd64", "x64"):
@@ -332,18 +369,21 @@ def _execute(command: list[str], cwd: Path, env: dict[str, str], input_file: Pat
              out_file: Path, err_file: Path, timeout: int) -> dict:
     if os.name == "nt":
         from benchmark_process import run_windows
-        sample = run_windows(command, cwd=cwd, env=env,
-                             stdin_path=input_file if input_file else None,
-                             stdout_path=out_file, stderr_path=err_file,
-                             timeout_seconds=timeout)
+        run = run_windows
     else:
-        sample = run_posix(command, cwd=cwd, env=env,
-                           stdin_path=input_file if input_file else None,
-                           stdout_path=out_file, stderr_path=err_file,
-                           timeout_seconds=timeout)
+        run = run_posix
+    try:
+        sample = run(command, cwd=cwd, env=env, stdin_path=input_file,
+                     stdout_path=out_file, stderr_path=err_file, timeout_seconds=timeout)
+    except OSError as error:
+        return {"duration_ns": None, "exit_status": None, "execution_status": "measurement_error",
+                "peak_memory_bytes": None, "memory_metric": None, "raw_memory_value": None,
+                "conversion_rule": None, "error": str(error)}
+    status = "measurement_error" if sample.status == "completed" and sample.error else sample.status
     return {"duration_ns": sample.duration_ns, "exit_status": sample.exit_status,
-            "execution_status": "measurement_error" if sample.error else sample.status, "peak_memory_bytes": sample.peak_memory_bytes,
-            "memory_metric": sample.memory_metric, "error": sample.error}
+            "execution_status": status, "peak_memory_bytes": sample.peak_memory_bytes,
+            "memory_metric": sample.memory_metric, "raw_memory_value": sample.raw_memory_value,
+            "conversion_rule": sample.conversion_rule, "error": sample.error}
 
 
 def calibrate(args: argparse.Namespace) -> int:
@@ -359,6 +399,8 @@ def calibrate(args: argparse.Namespace) -> int:
     generator = Path(__file__).resolve().parents[1] / "benchmarks" / "jq" / "generate_inputs.py"
     if _sha(generator) != manifest["generator_sha256"]:
         raise ValueError("input generator SHA-256 differs from manifest")
+    if _generator_revision(generator) != manifest["generator_revision"]:
+        raise ValueError("input generator revision differs from manifest")
     host = host_identity()
     if host["platform"] not in ("Linux", "Windows", "Darwin"):
         raise ValueError("unsupported calibration host")
@@ -409,11 +451,13 @@ def calibrate(args: argparse.Namespace) -> int:
                 native_runs.append(native_result)
                 break
             if native_outputs and native_outputs[0] != (native_stdout, native_stderr, native_result["exit_status"]):
-                raise ValueError(f"native calibration output was unstable for {case['case_id']}")
+                native_failure = f"native run {rep} output was unstable"
+                native_runs.append(native_result)
+                break
             native_outputs.append((native_stdout, native_stderr, native_result["exit_status"]))
             native_runs.append(native_result)
         if native_failure:
-            samples.append({"case_id": case["case_id"], "native_runs": native_runs,
+            samples.append({"case_id": case["case_id"], "category": case["category"], "native_runs": native_runs,
                 "correctness": "failed", "reason": native_failure})
             payload["cases"] = samples
             _atomic_json(report / "calibration.json", payload)
@@ -442,7 +486,10 @@ def calibrate(args: argparse.Namespace) -> int:
             "baseline exit status differs from native" if base_result["exit_status"] != native_result["exit_status"] else
             "baseline stdout differs from native" if bstdout != native_stdout else
             "baseline stderr differs from native")
-        samples.append({"case_id": case["case_id"], "native": native_result, "baseline": base_result,
+        if not correct and b"did not return within the instruction limit" in bstderr:
+            reason = f"baseline exhausted {case['instruction_limit']} guest instructions"
+        samples.append({"case_id": case["case_id"], "category": case["category"],
+            "native": native_result, "baseline": base_result,
             "native_runs": native_runs,
             "correctness": "passed" if correct else "failed", "reason": reason,
             "native_stdout": native_out.relative_to(report).as_posix(), "native_stderr": native_err.relative_to(report).as_posix(),
@@ -455,8 +502,9 @@ def calibrate(args: argparse.Namespace) -> int:
     failed = [s["case_id"] for s in samples if s["correctness"] != "passed"]
     policy = manifest["sample_policy"]
     multiplier = int(policy["initial"] + policy["warmup"] + policy["measured"])
-    projected_ns = sum(int(s["native"]["duration_ns"] + 2 * s["baseline"]["duration_ns"])
-        for s in samples if "native" in s and "baseline" in s) * multiplier * 2
+    projected_ns = None if failed else sum(
+        s["native"]["duration_ns"] + 2 * s["baseline"]["duration_ns"] for s in samples
+    ) * multiplier * 2
     payload["native_large_cases_under_one_second"] = [s["case_id"] for s in samples
         if "native" in s and next(c for c in manifest["workload_cases"] if c["case_id"] == s["case_id"])["size_class"] == "large"
         and s["native"]["duration_ns"] < 1_000_000_000]
@@ -470,7 +518,9 @@ def calibrate(args: argparse.Namespace) -> int:
     too_short = payload["native_large_cases_under_one_second"]
     payload["large_cases_with_unusable_memory_metrics"] = unusable_metrics
     payload["status"] = "failed" if failed or too_short or unusable_metrics else "passed"
-    payload["projected_full_acceptance_seconds_per_host"] = projected_ns / 1_000_000_000
+    payload["projected_full_acceptance_seconds_per_host"] = (
+        projected_ns / 1_000_000_000 if projected_ns is not None else None
+    )
     payload["category_status"] = {category: ("passed" if all(s["correctness"] == "passed" for s in samples
         if next(c for c in manifest["workload_cases"] if c["case_id"] == s["case_id"])["category"] == category) else "failed")
         for category in sorted({c["category"] for c in manifest["workload_cases"]})}
@@ -492,14 +542,24 @@ def freeze(args: argparse.Namespace) -> int:
     if draft["state"] != "draft":
         raise ValueError("freeze requires a draft manifest")
     expected_hosts = {"Linux", "Windows", "Darwin"}
+    if len(args.calibration) != len(expected_hosts):
+        raise ValueError("freeze requires exactly three calibration reports")
+    generator = Path(__file__).resolve().parents[1] / "benchmarks" / "jq" / "generate_inputs.py"
+    if _sha(generator) != draft["generator_sha256"]:
+        raise ValueError("input generator SHA-256 differs from manifest")
+    if _generator_revision(generator) != draft["generator_revision"]:
+        raise ValueError("input generator revision differs from manifest")
     reports = []
     seen = set()
     for directory in args.calibration:
         report_path = directory / "calibration.json"
         value = json.loads(report_path.read_text(encoding="utf-8"))
+        if not isinstance(value, dict):
+            raise ValueError(f"invalid calibration report root: {report_path}")
         if value.get("schema_version") != 1 or value.get("kind") != "calibration" or value.get("status") != "passed":
             raise ValueError(f"invalid calibration report: {report_path}")
-        host = value.get("host", {}).get("platform")
+        host_info = value.get("host")
+        host = host_info.get("platform") if isinstance(host_info, dict) else None
         if host in seen:
             raise ValueError(f"duplicate calibration host: {host}")
         seen.add(host)
@@ -508,15 +568,63 @@ def freeze(args: argparse.Namespace) -> int:
         if value.get("jq_version") != draft["jq_version"] or value.get("guest_sha256") != draft["asset_records"]["guest"]["sha256"]:
             raise ValueError(f"calibration asset identity mismatch: {report_path}")
         asset_name = {"Linux": "linux-native", "Windows": "windows-native", "Darwin": "intel-macos-native"}.get(host)
-        if asset_name is None or value.get("native_identity", {}).get("executable_sha256") != draft["asset_records"][asset_name]["sha256"]:
+        native_identity = value.get("native_identity")
+        if asset_name is None or not isinstance(native_identity, dict) or native_identity.get("executable_sha256") != draft["asset_records"][asset_name]["sha256"]:
             raise ValueError(f"calibration native asset identity mismatch: {report_path}")
-        if value.get("baseline_metadata", {}).get("source_sha") != draft["baseline_runtime"]["revision"]:
+        baseline_metadata = value.get("baseline_metadata")
+        if (not isinstance(baseline_metadata, dict)
+                or baseline_metadata.get("source_sha") != draft["baseline_runtime"]["revision"]
+                or baseline_metadata.get("lockfile_sha256") != draft["baseline_runtime"].get("lockfile_sha256")
+                or not isinstance(baseline_metadata.get("rustc_version"), str)
+                or not re.match(r"^rustc 1\.90\.0(?:\s|$)", baseline_metadata["rustc_version"])):
             raise ValueError(f"calibration baseline revision mismatch: {report_path}")
-        if {c.get("case_id") for c in value.get("cases", [])} != {c["case_id"] for c in draft["workload_cases"]}:
+        case_rows = value.get("cases")
+        expected_case_ids = [c["case_id"] for c in draft["workload_cases"]]
+        if (not isinstance(case_rows, list) or len(case_rows) != len(expected_case_ids)
+                or any(not isinstance(c, dict) for c in case_rows)
+                or [c.get("case_id") for c in case_rows] != expected_case_ids):
             raise ValueError(f"calibration case coverage mismatch: {report_path}")
-        if any(c.get("correctness") != "passed" for c in value["cases"]):
+        if any(c.get("correctness") != "passed" for c in case_rows):
             raise ValueError(f"calibration contains correctness failures: {report_path}")
-        durations = {c["case_id"]: int(c["native"]["duration_ns"]) for c in value["cases"]}
+        expected_refs = value.get("expected_references")
+        if not isinstance(expected_refs, dict) or set(expected_refs) != set(expected_case_ids):
+            raise ValueError(f"calibration reference coverage mismatch: {report_path}")
+        durations = {}
+        expected_metric = "peak_committed_process_bytes" if host == "Windows" else "peak_resident_bytes"
+        for row in case_rows:
+            case_id = row["case_id"]
+            expected_exit = next(c["expected_exit_status"] for c in draft["workload_cases"] if c["case_id"] == case_id)
+            native, baseline = row.get("native"), row.get("baseline")
+            native_runs = row.get("native_runs")
+            if (not isinstance(native, dict) or not isinstance(baseline, dict)
+                    or not isinstance(native_runs, list) or len(native_runs) != 3
+                    or any(not isinstance(run, dict) or run.get("execution_status") != "completed"
+                           or run.get("exit_status") != expected_exit for run in native_runs)
+                    or native.get("execution_status") != "completed"
+                    or native.get("exit_status") != expected_exit
+                    or baseline.get("execution_status") != "completed"
+                    or baseline.get("exit_status") != expected_exit):
+                raise ValueError(f"calibration contains failed execution evidence: {report_path}/{case_id}")
+            duration = native.get("duration_ns")
+            run_durations = [run.get("duration_ns") for run in native_runs]
+            if (any(not isinstance(d, int) or isinstance(d, bool) or d <= 0 for d in run_durations)
+                    or duration != int(statistics.median(run_durations))):
+                raise ValueError(f"calibration native median does not match its three positive samples: {report_path}/{case_id}")
+            baseline_duration = baseline.get("duration_ns")
+            if not isinstance(baseline_duration, int) or isinstance(baseline_duration, bool) or baseline_duration <= 0:
+                raise ValueError(f"calibration has invalid baseline duration: {report_path}/{case_id}")
+            durations[case_id] = duration
+            if next(c for c in draft["workload_cases"] if c["case_id"] == case_id)["size_class"] == "large":
+                if any(not _valid_resource_sample(result, expected_metric) for result in [*native_runs, baseline]):
+                    raise ValueError(f"calibration has invalid large-case resource metrics: {report_path}/{case_id}")
+        for case_id, reference in expected_refs.items():
+            if (not isinstance(reference, dict)
+                    or not isinstance(reference.get("stdout_sha256"), str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", reference["stdout_sha256"])
+                    or not isinstance(reference.get("stderr_sha256"), str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", reference["stderr_sha256"])
+                    or reference.get("exit_status") != next(c["expected_exit_status"] for c in draft["workload_cases"] if c["case_id"] == case_id)):
+                raise ValueError(f"calibration has invalid reference evidence: {report_path}/{case_id}")
         for case in draft["workload_cases"]:
             if case["size_class"] == "large" and durations[case["case_id"]] < 1_000_000_000:
                 raise ValueError(f"large native calibration median below 1s: {host}/{case['case_id']}")
@@ -563,14 +671,30 @@ def _build_role_identity(executable: Path, metadata: dict, role: str, guest_sha:
         "distributable_filename": executable.name}
 
 
+def execution_orders(policy: dict) -> list[list[str]]:
+    orders = policy.get("execution_orders")
+    expected = set(permutations(("native", "baseline", "candidate")))
+    if (not isinstance(orders, list) or len(orders) != len(expected)
+            or any(not isinstance(order, list) or any(not isinstance(role, str) for role in order)
+                   for order in orders)
+            or {tuple(order) for order in orders} != expected):
+        raise ValueError("sample_policy must declare all six distinct role execution permutations")
+    return orders
+
+
 def collect(args: argparse.Namespace) -> int:
     manifest = _load_manifest(args.manifest, frozen=True)
+    policy = manifest["sample_policy"]
+    orders = execution_orders(policy)
     if args.report.exists():
         raise ValueError(f"report directory must be new: {args.report}")
     if errors := verify_input_files(manifest, args.inputs):
         raise ValueError("input verification failed: " + "; ".join(errors))
-    if _sha(Path(__file__).resolve().parents[1] / "benchmarks" / "jq" / "generate_inputs.py") != manifest["generator_sha256"]:
+    generator = Path(__file__).resolve().parents[1] / "benchmarks" / "jq" / "generate_inputs.py"
+    if _sha(generator) != manifest["generator_sha256"]:
         raise ValueError("input generator SHA-256 differs from frozen manifest")
+    if _generator_revision(generator) != manifest["generator_revision"]:
+        raise ValueError("input generator revision differs from frozen manifest")
     host = host_identity()
     base_meta = read_build_metadata(args.baseline.resolve().parent / "metadata.json")
     cand_meta = read_build_metadata(args.candidate.resolve().parent / "metadata.json")
@@ -594,13 +718,10 @@ def collect(args: argparse.Namespace) -> int:
     report.mkdir(parents=True)
     env = comparison_environment(manifest)
     env["RECARVE_GUEST_ENV"] = ",".join(manifest["environment_allowlist"].keys())
-    policy = manifest["sample_policy"]
-    permutations = policy.get("execution_orders")
-    if not isinstance(permutations, list) or len(permutations) != 6 or any(sorted(x) != ["baseline", "candidate", "native"] for x in permutations):
-        raise ValueError("sample_policy must declare all six role execution permutations")
     result = {"schema_version": 1, "report_id": str(uuid.uuid4()), "manifest_id": manifest["manifest_id"],
         "manifest_sha256": _sha(args.manifest), "host": host, "executable_identities": identities,
         "batch_id": args.batch, "sample_policy": policy, "cases": [c["case_id"] for c in manifest["workload_cases"]],
+        "calibration_evidence_references": manifest["calibration_evidence_references"],
         "samples": [], "setup_failures": [], "compatibility_evidence_references": [], "collection_status": "running",
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     _atomic_json(report / "results.json", result)
@@ -608,8 +729,7 @@ def collect(args: argparse.Namespace) -> int:
     for case in manifest["workload_cases"]:
         for phase, count in (("initial", policy["initial"]), ("warmup", policy["warmup"]), ("measured", policy["measured"])):
             for round_index in range(count):
-                order = permutations[round_index % len(permutations)]
-                round_results = {}
+                order = orders[round_index % len(orders)]
                 for role in order:
                     input_path = args.inputs / case["input_path"]
                     sample_id = f"{case['case_id']}-{role}-{phase}-{round_index:03d}"
@@ -627,6 +747,7 @@ def collect(args: argparse.Namespace) -> int:
                     ref = case.get("reference_hashes", {})
                     correctness = ("passed" if process["execution_status"] == "completed" and
                         process["exit_status"] == case["expected_exit_status"] and
+                        stdout_hash is not None and stderr_hash is not None and
                         stdout_hash == ref.get("stdout_sha256") and stderr_hash == ref.get("stderr_sha256") else "failed")
                     sample = {"sample_id": sample_id, "case_id": case["case_id"], "role": role,
                         "batch_id": args.batch, "phase": phase, "round_index": round_index,
@@ -636,10 +757,10 @@ def collect(args: argparse.Namespace) -> int:
                         "correctness": correctness, "error_details": None if correctness == "passed" else
                             process.get("error") or "exit status or exact stdout/stderr differs from frozen reference"}
                     result["samples"].append(sample)
-                    round_results[role] = sample
                     _atomic_json(report / "results.json", result)
     result["collection_status"] = "passed" if all(s["correctness"] == "passed" and s["execution_status"] == "completed" for s in result["samples"]) else "failed"
     _atomic_json(report / "results.json", result)
+    _atomic_json(report / "diagnostic.json", diagnose_batch(result, manifest))
     return 0 if result["collection_status"] == "passed" else 1
 
 

@@ -37,6 +37,14 @@ An exploratory Linux check with the verified jq 1.8.1 assets and the Recarve bui
 
 In a separate exploratory Linux run, increasing only the filter workload to 400,000 records took 1.132 seconds natively with file-backed output, but the guest still exhausted 20 million instructions. At 10,000 records and a diagnostic cap of three billion instructions, the guest filter took 10.456 seconds. An increase in record count alone is therefore insufficient under the current cap. These observations are diagnostic only. The committed draft and its limits were left intact for cross-host calibration.
 
+A follow-up Linux trial with the same 400,000 records gave the guest a finite 20 billion instruction cap and kept the 180-second timeout. It timed out after writing 1,618,214 of the native output's 3,344,445 bytes. The same baseline completed the 100-record streaming case in 0.846 seconds at a trial cap of two billion instructions. These results distinguish a case that can complete with a higher cap from a large filter that still violates the time limit at the tested size. They do not qualify for freeze.
+
+The workflow's `filter-probe` mode repeats the 350,000-record filter (34,661,450 bytes) with the pinned baseline on Linux, Windows, and Intel macOS. The diagnostic fixture repeats the value modulo 97 in each record's array to match the earlier Linux input byte for byte. Each invocation processes the complete file through stdin. The probe measures three fresh native processes and one Recarve process, using a diagnostic timeout of 420 seconds and a cap of 50 billion guest instructions for Recarve. The longer timeout lets the probe observe completion if the observed Linux output rate roughly holds. That rate was measured from partial output and may change over the course of a run. Inspect `filter-probe.json` and its captured streams for exact output, exit status, and timing. The probe does not produce a calibration report or change the draft limits.
+
+For a completed, exact-output probe, the filter's projected time in one batch with the baseline standing in for the candidate is `14 × (native median + 2 × baseline time)`. This estimate covers only the filter. A complete projection includes all other cases and runner overhead. If the baseline does not complete in the probe, keep the measured timeout or instruction failure and leave the estimate unset.
+
+Once T015 is complete, use T017 profiles to decide which runtime changes to try. Inspect allocator scans and guest memory range validation first for the large filter. Compare their measured share against guest execution, bridge dispatch, and output writes. If scans dominate, evaluate free span tracking (T018) or reuse of mapping metadata within one operation (T019) independently. If output writes or dispatch dominate, evaluate their corresponding candidates (T021 or T020). Keep each candidate only after it matches the reference output and improves the frozen workloads within the memory and regression limits.
+
 ## Collect paired batches
 
 Regenerate input files from the frozen manifest and verify hashes. For each batch, run all three executables sequentially on one runner with equivalent environment and output handling. Substitute CANDIDATE with the candidate executable path.
@@ -48,6 +56,8 @@ python scripts/jq_benchmark.py collect --manifest benchmarks/jq/manifest.json --
 ```
 
 Run both batches on every host. Expected artifacts include raw initial/warm-up/measured samples, exact output captures, identities, and per-process peak-memory metrics for large cases. Every measured sample must pass correctness. Acceptance requires stable batches and all identities/conditions matching the contract. Initial samples describe observed cache state without claiming a cold filesystem cache.
+
+A completed collection also writes `diagnostic.json` with per-case median, p95, time and memory ratios, and the processing geometric mean when coverage is complete. Use the two-batch comparison and compatibility evidence for acceptance.
 
 ## Run compatibility and focused checks
 

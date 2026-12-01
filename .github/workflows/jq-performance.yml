@@ -3,6 +3,13 @@ name: jq performance calibration
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: Run full calibration or the standalone large filter diagnostic
+        type: choice
+        options:
+          - calibration
+          - filter-probe
+        default: calibration
       baseline_ref:
         description: Full source SHA of the pre-optimization runtime
         required: false
@@ -38,6 +45,7 @@ jobs:
             native_key: intel-macos-native
     env:
       RECARVE_RUNNER_LABEL: ${{ matrix.runner }}
+      PERFORMANCE_MODE: ${{ inputs.mode || 'calibration' }}
       # The manifest pins exact generator and lockfile bytes on every host.
       GIT_CONFIG_COUNT: '1'
       GIT_CONFIG_KEY_0: core.autocrlf
@@ -56,6 +64,8 @@ jobs:
       - name: Checkout tooling revision
         uses: actions/checkout@v4
         with:
+          # Calibration verifies the commit that last changed the generator.
+          fetch-depth: 0
           persist-credentials: false
       - name: Check out immutable baseline independently
         uses: actions/checkout@v4
@@ -66,8 +76,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Verify benchmark process adapter
-        run: python -m unittest discover -s scripts -p test_benchmark_process.py -v
+      - name: Verify benchmark tooling
+        run: python -m unittest discover -s scripts -p "test_*.py" -v
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.90.0
@@ -155,8 +165,11 @@ jobs:
               if actual != rec['sha256']: raise SystemExit(f"SHA-256 mismatch for {key}: {actual}")
               if os.name != 'nt': dest.chmod(dest.stat().st_mode | 0o111)
           PY
-          python benchmarks/jq/generate_inputs.py --manifest benchmarks/jq/draft.json --output target/jq-benchmark/inputs
+          if [ "$PERFORMANCE_MODE" = calibration ]; then
+            python benchmarks/jq/generate_inputs.py --manifest benchmarks/jq/draft.json --output target/jq-benchmark/inputs
+          fi
       - name: Run native and baseline calibration
+        if: env.PERFORMANCE_MODE == 'calibration'
         id: calibration
         shell: bash
         env:
@@ -176,7 +189,7 @@ jobs:
           echo "exit_code=$code" >> "$GITHUB_OUTPUT"
           exit "$code"
       - name: Write calibration summary
-        if: always()
+        if: always() && env.PERFORMANCE_MODE == 'calibration'
         shell: bash
         env:
           HOST_KEY: ${{ matrix.host }}
@@ -214,7 +227,7 @@ jobs:
                   f.write('- No report was produced; inspect setup and step logs.\n')
           PY
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && env.PERFORMANCE_MODE == 'calibration'
         with:
           name: jq-calibration-${{ matrix.host }}-${{ steps.revision.outputs.sha }}-attempt-${{ github.run_attempt }}
           path: |
@@ -222,4 +235,34 @@ jobs:
             target/jq-benchmark/assets/
             target/jq-benchmark/inputs/
             baseline/
+          if-no-files-found: warn
+      - name: Measure the large filter with the pinned baseline
+        if: env.PERFORMANCE_MODE == 'filter-probe'
+        id: filter_probe
+        shell: bash
+        env:
+          NATIVE_KEY: ${{ matrix.native_key }}
+        run: |
+          python scripts/jq_filter_probe.py --manifest benchmarks/jq/draft.json \
+            --native "target/jq-benchmark/assets/$(python -c 'import json,os;print(json.load(open("benchmarks/jq/draft.json"))["asset_records"][os.environ["NATIVE_KEY"]]["filename"])')" \
+            --baseline "baseline/$(python -c 'import os;print("recarve.exe" if os.name=="nt" else "recarve")')" \
+            --guest "target/jq-benchmark/assets/$(python -c 'import json;print(json.load(open("benchmarks/jq/draft.json"))["asset_records"]["guest"]["filename"])')" \
+            --report target/jq-benchmark/filter-probe
+      - name: Report missing diagnostic evidence
+        if: always() && env.PERFORMANCE_MODE == 'filter-probe'
+        shell: bash
+        env:
+          PROBE_OUTCOME: ${{ steps.filter_probe.outcome }}
+        run: |
+          if [ ! -f target/jq-benchmark/filter-probe/filter-probe.json ]; then
+            printf '## Large filter diagnostic\n\nProbe step outcome: **%s**. No report was produced. Check the setup and diagnostic logs.\n' "$PROBE_OUTCOME" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Retain large filter diagnostic evidence
+        uses: actions/upload-artifact@v4
+        if: always() && env.PERFORMANCE_MODE == 'filter-probe'
+        with:
+          name: jq-filter-probe-${{ matrix.host }}-${{ steps.revision.outputs.sha }}-attempt-${{ github.run_attempt }}
+          path: |
+            target/jq-benchmark/filter-probe/
+            baseline/metadata.json
           if-no-files-found: warn

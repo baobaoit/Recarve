@@ -3,7 +3,7 @@
   "state": "draft",
   "manifest_id": "",
   "jq_version": "1.8.1",
-  "generator_revision": "0daeb898a38c337f36b4de09dc3bedb427ad3c4b",
+  "generator_revision": "daa05b6a58931556291ba52a451b36f74579b178",
   "generator_sha256": "fd3107496c9d90ae8d064ed25a0186d5203b90ca7ab197ad3d5003b04e263106",
   "asset_records": {
     "guest": {
