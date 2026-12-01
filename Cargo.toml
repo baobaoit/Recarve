@@ -10,3 +10,6 @@ libc = "0.2"
 libm = "0.2"
 object = { version = "0.41", default-features = false, features = ["read", "std"] }
 unicorn-engine = { version = "2.1.5", default-features = false, features = ["arch_aarch64"] }
+
+[patch.crates-io]
+unicorn-engine-sys = { path = "vendor/unicorn-engine-sys-2.1.5" }

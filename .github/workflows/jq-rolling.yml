@@ -136,3 +136,54 @@ jobs:
         with:
           name: rolling-aggregate-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: evidence/
+  compare-three-hosts:
+    name: Aggregate comparison - ${{ matrix.host }}
+    if: ${{ !inputs.profile_only && inputs.unicorn_candidate == 'stock' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { host: linux-x86_64, runner: ubuntu-24.04, native: linux-native }
+          - { host: windows-x86_64, runner: windows-2025, native: windows-native }
+          - { host: intel-macos-x86_64, runner: macos-15-intel, native: intel-macos-native }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: candidate
+      - uses: actions/checkout@v4
+        with:
+          ref: 0daeb898a38c337f36b4de09dc3bedb427ad3c4b
+          path: baseline
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.90.0
+      - name: Install Linux prerequisites
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y cmake libclang-dev
+      - name: Locate Windows libclang
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "LIBCLANG_PATH=$env:ProgramFiles\LLVM\bin" >> $env:GITHUB_ENV
+      - name: Locate macOS libclang
+        if: runner.os == 'macOS'
+        shell: bash
+        run: echo "LIBCLANG_PATH=$(dirname "$(xcrun --find clang)")/../lib" >> "$GITHUB_ENV"
+      - name: Build baseline and candidate
+        shell: bash
+        run: |
+          cargo build --manifest-path baseline/Cargo.toml --release --locked
+          cargo build --manifest-path candidate/Cargo.toml --release --locked
+      - name: Compare native, baseline and candidate
+        shell: bash
+        env:
+          NATIVE_KEY: ${{ matrix.native }}
+          HOST_KEY: ${{ matrix.host }}
+        run: python candidate/scripts/jq_rolling_compare.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rolling-three-hosts-${{ matrix.host }}-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: evidence/
+          if-no-files-found: warn
