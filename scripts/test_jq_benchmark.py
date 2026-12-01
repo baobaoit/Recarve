@@ -14,6 +14,7 @@ from argparse import Namespace
 from unittest import mock
 
 import jq_benchmark
+import jq_benchmark_stats
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -98,7 +99,9 @@ class ManifestTests(unittest.TestCase):
 
     def test_build_metadata_rejects_moving_or_incomplete_identity(self) -> None:
         metadata = {"source_sha": self.manifest["baseline_runtime"]["revision"], "binary_sha256": "a" * 64,
-                    "lockfile_sha256": "b" * 64, "rustc_version": "rustc 1.90.0", "build_command": ["cargo"], "host": "linux"}
+                    "lockfile_sha256": self.manifest["baseline_runtime"]["lockfile_sha256"],
+                    "rustc_version": "rustc 1.90.0", "build_command": ["cargo"], "host": "linux",
+                    "unicorn_source": self.manifest["baseline_runtime"]["unicorn_source"]}
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "metadata.json"
             path.write_text(json.dumps(metadata))
@@ -118,7 +121,14 @@ class ManifestTests(unittest.TestCase):
             ["git", "show", f"{revision}:Cargo.lock"], cwd=ROOT, capture_output=True, check=True,
         ).stdout
         candidate_hash = hashlib.sha256(lockfile).hexdigest()
-        metadata = {"source_sha": revision, "lockfile_sha256": candidate_hash}
+        vendor_tree_oid = subprocess.run(
+            ["git", "rev-parse", f"{revision}:{jq_benchmark.UNICORN_VENDOR_PATH}"],
+            cwd=ROOT, capture_output=True, check=True,
+        ).stdout.decode("ascii").strip()
+        metadata = {"source_sha": revision, "lockfile_sha256": candidate_hash,
+                    "unicorn_source": {"kind": "vendored", "version": "2.1.5",
+                                       "vendor_path": jq_benchmark.UNICORN_VENDOR_PATH,
+                                       "vendor_tree_oid": vendor_tree_oid}}
 
         jq_benchmark.validate_candidate_identity(ROOT, revision, metadata)
 
@@ -131,13 +141,58 @@ class ManifestTests(unittest.TestCase):
         lockfile = subprocess.run(
             ["git", "show", f"{revision}:Cargo.lock"], cwd=ROOT, capture_output=True, check=True,
         ).stdout
-        metadata = {"source_sha": revision, "lockfile_sha256": hashlib.sha256(lockfile).hexdigest()}
+        vendor_tree_oid = subprocess.run(
+            ["git", "rev-parse", f"{revision}:{jq_benchmark.UNICORN_VENDOR_PATH}"],
+            cwd=ROOT, capture_output=True, check=True,
+        ).stdout.decode("ascii").strip()
+        metadata = {"source_sha": revision, "lockfile_sha256": hashlib.sha256(lockfile).hexdigest(),
+                    "unicorn_source": {"kind": "vendored", "version": "2.1.5",
+                                       "vendor_path": jq_benchmark.UNICORN_VENDOR_PATH,
+                                       "vendor_tree_oid": vendor_tree_oid}}
 
         with self.assertRaisesRegex(ValueError, "revision mismatch"):
             jq_benchmark.validate_candidate_identity(ROOT, "1" * 40, metadata)
         metadata["lockfile_sha256"] = "0" * 64
         with self.assertRaisesRegex(ValueError, "lockfile hash differs"):
             jq_benchmark.validate_candidate_identity(ROOT, revision, metadata)
+
+    def test_unicorn_source_identity_uses_cargo_resolution_and_lockfile(self) -> None:
+        registry_source = "registry+https://github.com/rust-lang/crates.io-index"
+        registry_checksum = "a" * 64
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "Cargo.lock").write_text(
+                f'[[package]]\nname = "unicorn-engine-sys"\nversion = "2.1.5"\n'
+                f'source = "{registry_source}"\nchecksum = "{registry_checksum}"\n',
+                encoding="utf-8",
+            )
+            cargo = subprocess.CompletedProcess([], 0, json.dumps({"packages": [{
+                "name": "unicorn-engine-sys", "version": "2.1.5", "source": registry_source,
+                "manifest_path": str(root / "registry" / "Cargo.toml"),
+            }]}), "")
+            with mock.patch.object(jq_benchmark.subprocess, "run", return_value=cargo):
+                identity = jq_benchmark.unicorn_source_identity(root, "a" * 40)
+        self.assertEqual({"kind": "registry", "version": "2.1.5", "registry_checksum": registry_checksum}, identity)
+
+    def test_unicorn_source_identity_records_the_vendored_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            vendor_manifest = root / jq_benchmark.UNICORN_VENDOR_PATH / "Cargo.toml"
+            vendor_manifest.parent.mkdir(parents=True)
+            vendor_manifest.write_text("[package]\nname = 'unicorn-engine-sys'\nversion = '2.1.5'\n", encoding="utf-8")
+            (root / "Cargo.lock").write_text(
+                '[[package]]\nname = "unicorn-engine-sys"\nversion = "2.1.5"\n', encoding="utf-8",
+            )
+            cargo = subprocess.CompletedProcess([], 0, json.dumps({"packages": [{
+                "name": "unicorn-engine-sys", "version": "2.1.5", "source": None,
+                "manifest_path": str(vendor_manifest),
+            }]}), "")
+            tree = subprocess.CompletedProcess([], 0, "b" * 40, "")
+            with mock.patch.object(jq_benchmark.subprocess, "run", side_effect=[cargo, tree]):
+                identity = jq_benchmark.unicorn_source_identity(root, "a" * 40)
+        self.assertEqual({"kind": "vendored", "version": "2.1.5",
+                          "vendor_path": jq_benchmark.UNICORN_VENDOR_PATH,
+                          "vendor_tree_oid": "b" * 40}, identity)
 
     def test_candidate_identity_requires_an_available_full_commit_sha(self) -> None:
         metadata = {"source_sha": "a" * 40, "lockfile_sha256": "b" * 64}
@@ -202,6 +257,7 @@ class ManifestTests(unittest.TestCase):
                            {"Linux": "linux-native", "Windows": "windows-native", "Darwin": "intel-macos-native"}[host]]["sha256"]},
                        "baseline_metadata": {"source_sha": self.manifest["baseline_runtime"]["revision"],
                                              "lockfile_sha256": self.manifest["baseline_runtime"]["lockfile_sha256"],
+                                             "unicorn_source": self.manifest["baseline_runtime"]["unicorn_source"],
                                              "rustc_version": "rustc 1.90.0 (test build)"},
                        "cases": cases, "expected_references": refs}
             if mutate:
@@ -306,6 +362,256 @@ class ManifestTests(unittest.TestCase):
             manifest_path, reports = self._freeze_reports(root, mutate=failed)
             with self.assertRaisesRegex(ValueError, "failed execution evidence"):
                 self._run_freeze(root, manifest_path, reports)
+
+
+class CalibrationTests(unittest.TestCase):
+    def _calibrate(self, root: Path, *, mismatch: bool = False):
+        manifest = json.loads(DRAFT.read_text(encoding="utf-8"))
+        manifest["workload_cases"] = [next(case for case in manifest["workload_cases"] if case["case_id"] == "filter-small")]
+        generator = ROOT / "benchmarks" / "jq" / "generate_inputs.py"
+        manifest["generator_sha256"] = hashlib.sha256(generator.read_bytes()).hexdigest()
+        manifest["generator_revision"] = jq_benchmark._generator_revision(generator)
+        manifest_path = root / "draft.json"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        inputs = root / "inputs"
+        inputs.mkdir()
+        native, guest = root / "jq", root / "guest"
+        native.write_bytes(b"native executable")
+        guest.write_bytes(b"guest executable")
+        manifest["asset_records"]["guest"]["sha256"] = hashlib.sha256(guest.read_bytes()).hexdigest()
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        baseline = root / "baseline" / "recarve"
+        baseline.parent.mkdir()
+        baseline.write_bytes(b"baseline executable")
+        metadata = {"source_sha": manifest["baseline_runtime"]["revision"],
+                    "binary_sha256": hashlib.sha256(baseline.read_bytes()).hexdigest(),
+                    "lockfile_sha256": manifest["baseline_runtime"]["lockfile_sha256"],
+                    "unicorn_source": manifest["baseline_runtime"]["unicorn_source"],
+                    "rustc_version": "rustc 1.90.0 (test)", "build_command": ["cargo", "build", "--release", "--locked"],
+                    "host": "linux-x86_64"}
+        (baseline.parent / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
+        host = {"platform": "Linux", "architecture": "x86_64", "runner_label": "fixture"}
+        args = Namespace(manifest=manifest_path, inputs=inputs, native=native, baseline=baseline,
+                         guest=guest, report=root / "calibration")
+        outputs = []
+        native_durations = iter((100, 300, 200))
+
+        def execute(command, cwd, env, input_file, stdout_path, stderr_path, timeout):
+            role = "native" if Path(command[0]) == native.resolve() else "baseline"
+            stdout = b"native output\n" if role == "native" or not mismatch else b"baseline output differs\n"
+            stderr = b""
+            stdout_path.parent.mkdir(parents=True, exist_ok=True)
+            stdout_path.write_bytes(stdout)
+            stderr_path.write_bytes(stderr)
+            outputs.append((role, stdout_path, stderr_path))
+            duration = next(native_durations) if role == "native" else 500
+            return {"duration_ns": duration, "exit_status": 0, "execution_status": "completed",
+                    "peak_memory_bytes": 4096, "memory_metric": "peak_resident_bytes",
+                    "raw_memory_value": 4, "conversion_rule": "fixture", "error": None}
+
+        native_identity = {"role": "native", "executable_sha256": "a" * 64,
+                           "asset_revision_identifier": manifest["jq_source_commit"], "version_output": "jq-1.8.1"}
+        with (mock.patch.object(jq_benchmark, "_load_manifest", return_value=manifest),
+              mock.patch.object(jq_benchmark, "verify_input_files", return_value=[]),
+              mock.patch.object(jq_benchmark, "host_identity", return_value=host),
+              mock.patch.object(jq_benchmark, "read_build_metadata", return_value=metadata),
+              mock.patch.object(jq_benchmark, "executable_identity", return_value=native_identity),
+              mock.patch.object(jq_benchmark, "_execute", side_effect=execute)):
+            status = jq_benchmark.calibrate(args)
+        report = json.loads((args.report / "calibration.json").read_text(encoding="utf-8"))
+        return status, report, outputs
+
+    def test_calibration_projects_both_emulated_roles_for_two_batches(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            status, report, _ = self._calibrate(Path(temp))
+        self.assertEqual(0, status)
+        self.assertEqual("passed", report["status"])
+        self.assertEqual(3, len(report["cases"][0]["native_runs"]))
+        self.assertEqual(200, report["cases"][0]["native"]["duration_ns"])
+        self.assertEqual(500, report["cases"][0]["baseline"]["duration_ns"])
+        self.assertAlmostEqual((200 + 2 * 500) * 14 * 2 / 1_000_000_000,
+                               report["projected_full_acceptance_seconds_per_host"])
+
+    def test_calibration_retains_baseline_output_failure_and_case_category(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            status, report, outputs = self._calibrate(Path(temp), mismatch=True)
+            case = report["cases"][0]
+            self.assertEqual(b"baseline output differs\n", (Path(temp) / "calibration" / case["baseline_stdout"]).read_bytes())
+        self.assertEqual(1, status)
+        self.assertEqual("failed", report["status"])
+        self.assertEqual("filter", case["category"])
+        self.assertEqual("failed", case["correctness"])
+        self.assertEqual(500, case["baseline"]["duration_ns"])
+        self.assertIsNone(report["projected_full_acceptance_seconds_per_host"])
+        self.assertTrue(any(role == "baseline" for role, _, _ in outputs))
+
+
+class CollectorTests(unittest.TestCase):
+    def _collect(self, root: Path, mismatch: str | None = None, interrupt_after: int | None = None):
+        manifest = json.loads(DRAFT.read_text(encoding="utf-8"))
+        manifest["manifest_id"] = "a" * 64
+        generator = ROOT / "benchmarks" / "jq" / "generate_inputs.py"
+        manifest["generator_sha256"] = hashlib.sha256(generator.read_bytes()).hexdigest()
+        case = next(item for item in manifest["workload_cases"] if item["case_id"] == "filter-small")
+        manifest["workload_cases"] = [case]
+        expected_stdout, expected_stderr = b"portable jq output\n", b""
+        case["reference_kind"] = "portable"
+        case["reference_hashes"] = {
+            "stdout_sha256": hashlib.sha256(expected_stdout).hexdigest(),
+            "stderr_sha256": hashlib.sha256(expected_stderr).hexdigest(),
+        }
+        manifest_path = root / "manifest.json"
+        inputs = root / "inputs"
+        inputs.mkdir(exist_ok=True)
+        guest = root / "jq-macos-arm64"
+        guest.write_bytes(b"pinned guest fixture")
+        manifest["asset_records"]["guest"]["sha256"] = hashlib.sha256(guest.read_bytes()).hexdigest()
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        native = root / "jq"
+        native.write_bytes(b"native fixture")
+        baseline = root / "baseline" / "recarve.exe"
+        candidate = root / "candidate" / "recarve.exe"
+        baseline.parent.mkdir(exist_ok=True)
+        candidate.parent.mkdir(exist_ok=True)
+        baseline.write_bytes(b"baseline fixture")
+        candidate.write_bytes(b"candidate fixture")
+        candidate_ref = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, check=True,
+        ).stdout.decode("ascii").strip()
+        candidate_lock = subprocess.run(
+            ["git", "show", f"{candidate_ref}:Cargo.lock"], cwd=ROOT, capture_output=True, check=True,
+        ).stdout
+        candidate_tree = subprocess.run(
+            ["git", "rev-parse", f"{candidate_ref}:{jq_benchmark.UNICORN_VENDOR_PATH}"],
+            cwd=ROOT, capture_output=True, check=True,
+        ).stdout.decode("ascii").strip()
+        base_meta = {
+            "source_sha": manifest["baseline_runtime"]["revision"],
+            "binary_sha256": hashlib.sha256(baseline.read_bytes()).hexdigest(),
+            "lockfile_sha256": manifest["baseline_runtime"]["lockfile_sha256"],
+            "unicorn_source": manifest["baseline_runtime"]["unicorn_source"],
+            "rustc_version": "rustc 1.90.0 (test)", "c_compiler_version": "cc test",
+            "build_command": ["cargo", "build", "--release", "--locked"],
+            "target_triple": "x86_64-unknown-linux-gnu", "host": "linux-x86_64",
+        }
+        candidate_meta = {
+            "source_sha": candidate_ref,
+            "binary_sha256": hashlib.sha256(candidate.read_bytes()).hexdigest(),
+            "lockfile_sha256": hashlib.sha256(candidate_lock).hexdigest(),
+            "unicorn_source": {"kind": "vendored", "version": "2.1.5",
+                               "vendor_path": jq_benchmark.UNICORN_VENDOR_PATH,
+                               "vendor_tree_oid": candidate_tree},
+            "rustc_version": "rustc 1.90.0 (test)", "c_compiler_version": "cc test",
+            "build_command": ["cargo", "build", "--release", "--locked"],
+            "target_triple": "x86_64-unknown-linux-gnu", "host": "linux-x86_64",
+        }
+        native_identity = {"role": "native", "executable_sha256": manifest["asset_records"]["linux-native"]["sha256"],
+                           "asset_revision_identifier": manifest["jq_source_commit"], "version_output": "jq-1.8.1",
+                           "distributable_filename": "jq"}
+        host = {"platform": "Linux", "architecture": "x86_64", "runner_label": "fixture",
+                "runner_image_version": "fixture", "cpu_model": "fixture CPU", "logical_cpu_count": 1,
+                "os_version": "fixture OS", "workflow_run_id": "1", "job_id": "collect-test",
+                "runner_instance_id": "fixture-runner"}
+        calls = []
+
+        def execute(command, cwd, env, input_file, stdout_path, stderr_path, timeout):
+            executable = command[0]
+            role = "native" if Path(executable) == native.resolve() else "baseline" if Path(executable) == baseline.resolve() else "candidate"
+            stdout, stderr = expected_stdout, expected_stderr
+            exit_status = case["expected_exit_status"]
+            if role == "baseline" and mismatch == "stdout":
+                stdout = b"wrong stdout\n"
+            elif role == "baseline" and mismatch == "stderr":
+                stderr = b"wrong stderr\n"
+            elif role == "baseline" and mismatch == "exit":
+                exit_status += 1
+            stdout_path.parent.mkdir(parents=True, exist_ok=True)
+            calls.append((role, dict(env), timeout))
+            if interrupt_after is not None and len(calls) >= interrupt_after:
+                raise KeyboardInterrupt
+            stdout_path.write_bytes(stdout)
+            stderr_path.write_bytes(stderr)
+            return {"duration_ns": len(calls) * 100, "exit_status": exit_status,
+                    "execution_status": "completed", "peak_memory_bytes": 1024,
+                    "memory_metric": "peak_resident_bytes", "raw_memory_value": 1,
+                    "conversion_rule": "fixture bytes", "error": None}
+
+        args = Namespace(manifest=manifest_path, inputs=inputs, native=native, baseline=baseline,
+                         candidate=candidate, candidate_ref=candidate_ref, guest=guest, batch="A",
+                         report=root / "report")
+        build_identities = ("native", "baseline", "candidate")
+        metadata_by_dir = {baseline.resolve().parent: base_meta, candidate.resolve().parent: candidate_meta}
+        with (mock.patch.object(jq_benchmark, "_load_manifest", return_value=manifest),
+              mock.patch.object(jq_benchmark, "verify_input_files", return_value=[]),
+              mock.patch.object(jq_benchmark, "host_identity", return_value=host),
+              mock.patch.object(jq_benchmark, "read_build_metadata",
+                                side_effect=lambda path: metadata_by_dir[Path(path).parent.resolve()]),
+              mock.patch.object(jq_benchmark, "executable_identity", return_value=native_identity),
+              mock.patch.object(jq_benchmark, "_execute", side_effect=execute)):
+            status = jq_benchmark.collect(args)
+        results = json.loads((args.report / "results.json").read_text(encoding="utf-8"))
+        diagnostic = json.loads((args.report / "diagnostic.json").read_text(encoding="utf-8"))
+        self.assertEqual([row["role"] for row in results["executable_identities"]], list(build_identities))
+        return status, manifest, results, diagnostic, calls
+
+    def test_collect_records_fixed_phases_all_orders_and_distinct_lockfiles(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            status, manifest, report, diagnostic, calls = self._collect(Path(temp))
+        self.assertEqual(0, status, diagnostic)
+        identities = {row["role"]: row for row in report["executable_identities"]}
+        self.assertEqual(manifest["baseline_runtime"]["lockfile_sha256"], identities["baseline"]["lockfile_sha256"])
+        self.assertNotEqual(identities["baseline"]["lockfile_sha256"], identities["candidate"]["lockfile_sha256"])
+        self.assertEqual(identities["baseline"]["unicorn_source"]["kind"], "registry")
+        self.assertEqual(identities["candidate"]["unicorn_source"]["kind"], "vendored")
+        self.assertEqual("passed", report["collection_status"])
+        self.assertEqual({"errors": [], "incomplete": []}, diagnostic["report_validation"])
+        for phase, expected_count in (("initial", 1), ("warmup", 3), ("measured", 10)):
+            for role in ("native", "baseline", "candidate"):
+                rows = [sample for sample in report["samples"] if sample["phase"] == phase and sample["role"] == role]
+                self.assertEqual(expected_count, len(rows))
+        measured_orders = {tuple(sample["execution_order"]) for sample in report["samples"] if sample["phase"] == "measured"}
+        self.assertEqual({tuple(order) for order in manifest["sample_policy"]["execution_orders"]}, measured_orders)
+        limit = str(manifest["workload_cases"][0]["instruction_limit"])
+        baseline_calls = [call for call in calls if call[0] == "baseline"]
+        candidate_calls = [call for call in calls if call[0] == "candidate"]
+        self.assertEqual(len(baseline_calls), len(candidate_calls))
+        self.assertTrue(all(call[1]["RECARVE_INSTRUCTION_LIMIT"] == limit for call in baseline_calls + candidate_calls))
+        self.assertTrue(all(call[2] == manifest["workload_cases"][0]["timeout_seconds"] for call in calls))
+
+    def test_collect_retains_exact_stream_and_exit_failures(self) -> None:
+        for mismatch in ("stdout", "stderr", "exit"):
+            with self.subTest(mismatch=mismatch), tempfile.TemporaryDirectory() as temp:
+                status, _, report, diagnostic, _ = self._collect(Path(temp), mismatch)
+                self.assertEqual(1, status)
+                self.assertEqual("failed", report["collection_status"])
+                baseline_samples = [sample for sample in report["samples"]
+                                    if sample["role"] == "baseline" and sample["phase"] == "measured"]
+                self.assertTrue(all(sample["correctness"] == "failed" for sample in baseline_samples))
+                first = baseline_samples[0]
+                self.assertTrue((Path(temp) / "report" / first["stdout_path"]).is_file())
+                self.assertTrue((Path(temp) / "report" / first["stderr_path"]).is_file())
+                self.assertIsNotNone(first["stdout_sha256"])
+                self.assertIsNotNone(first["stderr_sha256"])
+                if mismatch == "exit":
+                    self.assertNotEqual(0, first["exit_status"])
+                self.assertIn("filter-small", diagnostic["failed_cases"])
+
+    def test_interrupted_collection_is_incremental_and_retry_needs_new_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with self.assertRaises(KeyboardInterrupt):
+                self._collect(root, interrupt_after=2)
+            results_path = root / "report" / "results.json"
+            partial = json.loads(results_path.read_text(encoding="utf-8"))
+            self.assertEqual("running", partial["collection_status"])
+            self.assertEqual(["filter-small"], partial["cases"])
+            self.assertEqual(1, len(partial["samples"]))
+            validation = jq_benchmark_stats.validate_measurement_batch(
+                partial, json.loads((root / "manifest.json").read_text(encoding="utf-8")), root / "report",
+            )
+            self.assertTrue(validation["incomplete"])
+            with self.assertRaisesRegex(ValueError, "report directory must be new"):
+                self._collect(root)
 
 
 if __name__ == "__main__":

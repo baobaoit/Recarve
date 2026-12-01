@@ -2,7 +2,7 @@
 
 ## Evidence and boundaries
 
-Reviewed the current Cargo manifest, execution and bridge symbols through CodeGraph, the jq compatibility harness, and existing compatibility/release/milestone workflows. Research agents independently examined runtime candidates and measurement design. No runtime profiling or benchmark was performed during planning. Source inspection identifies hypotheses, not measured bottlenecks. The current checkout is `test`; the Spec Kit feature identifier is `002-optimize-jq-performance`.
+Reviewed the Cargo manifests, execution and bridge symbols, benchmark tools, workflows, and recorded calibration and rolling results. The Git checkout is `test` and the Spec Kit feature identifier is `002-optimize-jq-performance`.
 
 ## 1. Keep the current execution engine and optimize measured host overhead
 
@@ -35,7 +35,7 @@ Reviewed the current Cargo manifest, execution and bridge symbols through CodeGr
 
 **Alternatives considered**: Timing whole upstream shell suites combines many processes and shell overhead; reusing rounded timing fields loses resolution; piping all output through a Python collector can measure the collector. Retain upstream suites as correctness gates and measure fixed direct invocations separately.
 
-## 4. Pin assets and calibrate before optimization
+## 4. Pin assets and calibrate before freeze
 
 **Decision**: Use jq 1.8.1 release assets `jq-macos-arm64`, `jq-linux-amd64`, `jq-windows-amd64.exe`, and `jq-macos-amd64`. Pin SHA-256 for every asset using upstream release checksums. Record the existing guest SHA-256 and jq source commit from the compatibility harness. Verify downloads before execution.
 
@@ -43,9 +43,9 @@ Reviewed the current Cargo manifest, execution and bridge symbols through CodeGr
 
 **Alternatives considered**: System package-manager jq may change version; using ARM64 native timings on another machine is not a host-native performance comparison.
 
-**Decision**: Calibrate fixed deterministic small and large cases on all three native x86_64 hosts before runtime optimization, then freeze the manifest and generated-input hashes. Include three startup cases plus small and large cases for all six processing categories. The larger case in each category must take at least one second natively on every reference host, while the pre-change guest stays within its existing memory bounds and frozen instruction/time limits.
+**Decision**: Calibrate deterministic small and large cases on all three x86_64 hosts using host-native jq and the pinned pre-change runtime. Freeze the manifest and generated-input hashes before running qualifying optimization measurements. Include three startup cases plus small and large cases for all six processing categories. The larger case in each category must take at least one second natively on every reference host, while the pre-change guest stays within its existing memory bounds and case instruction/time limits.
 
-**Rationale**: A 64 MiB guest arena cannot accommodate arbitrary large slurped inputs. Use bounded records/arrays and deterministic repeated work or streamed records. Calibrate through the native executable and verify pre-change completion. Select final sizes from all host evidence and commit one manifest. No host silently chooses a smaller case during acceptance. If a valid manifest cannot be established within runner limits, record the feasibility failure before optimization rather than changing acceptance rules.
+**Rationale**: A 64 MiB guest arena constrains how much data a guest can process at once. Use bounded records/arrays and deterministic repeated work or streamed records. Verify pre-change completion and select final sizes from all host evidence before committing one manifest. Record a feasibility failure if the full workload set cannot meet the duration and runner-budget requirements.
 
 **Alternatives considered**: Per-run adaptive sizing prevents direct before/after comparisons; selecting only accelerated cases after optimization biases the result.
 
@@ -71,6 +71,22 @@ Reviewed the current Cargo manifest, execution and bridge symbols through CodeGr
 
 **Alternatives considered**: psutil polling is approximate; querying Windows counters after the process exits may lose information; a Rust measurement executable adds a second packaging/build interface. The small platform adapters are isolated and require focused lifecycle tests.
 
+## 7. Vendored Unicorn follow-up
+
+**Decision**: Keep `0daeb898a38c337f36b4de09dc3bedb427ad3c4b` as the registry-based baseline. Use `c25435d42a776e939d64d562baae0dd337332914` as the first vendored candidate to validate. Cargo's path patch selects the checked-in Unicorn 2.1.5 source, which counts instructions directly in translated ARM64 code when the built-in count hook can run alone. At callback addresses, the existing hook path handles callbacks. The fast path also falls back on stop requests or when the count limit is reached. The source and patch are recorded in [vendor/README.md](../../vendor/README.md).
+
+**Rationale**: The pinned baseline's 600,000-record aggregate profile attributed about 34.75% of sampled CPU time to `helper_uc_tracecode` and 14.62% to `helper_check_exit_request_aarch64`. The recorded comparison of ordinary locked builds measured one complete aggregate per role per host and found about 1.71× speedup on Linux, 1.75× on Windows and 1.93× on Intel macOS, with matching outputs and exits. Intel macOS peak RSS was about 25.5% higher. Repeat that memory measurement with the frozen workload set. See [T017 evidence](tasks.md#phase-3-user-story-1---process-json-closer-to-native-speed-priority-p1).
+
+**Validation**: Reuse the behavioral cases in [the C probe](../../benchmarks/jq/experiments/check-unicorn-count.c) through the Rust binding so ordinary locked builds exercise the dependency on all three hosts. The probe already specifies short exact counts with and without a bounded hook, repeated starts, zero count followed by a bounded run, and a hook that stops before executing the instruction. Compare runtime callback behavior with the existing Apple Silicon fixtures and retain baseline and candidate jq compatibility reports.
+
+Record dependency provenance from the package selected by locked `cargo metadata`: the baseline metadata carries the registry checksum from its committed lockfile, while candidate metadata carries `vendor/unicorn-engine-sys-2.1.5` and that directory's Git tree ID from the candidate commit. The frozen draft pins the baseline provenance; acceptance rejects metadata that omits or changes the role's Unicorn source.
+
+**Build evidence**: The full commit identifies the vendored source. A Cargo resolution check and the committed vendor tree ID make the chosen source explicit in metadata. The current vendored tree is `b92ad70316f5e59cc1047cde4c1a98a78ef93510` at `c25435d`. Keep build metadata tied to the exact measured executable and each role's committed lockfile. Commit `4f1e236` already checks candidate lockfile bytes directly from Git using `--candidate-ref`. See [the build identity contract](contracts/benchmark.md#build-identity).
+
+**Alternatives considered**: The shorter trace-helper callback path produced a smaller improvement in the recorded local aggregate pairs. The free-span heap experiment provided about 0.10% difference in a single Linux aggregate pair, so revisit it only if profiles of a relevant frozen case justify it. The rolling workflow's patch overrides are useful for diagnostics. The candidate for acceptance comes from a normal locked build of an immutable commit with its checked-in dependency configuration.
+
+**Calibration decision**: The original calibration failed the native duration and guest instruction-limit checks. The 350,000-record filter probe timed out on Windows and projected roughly 9,941 seconds on Linux and 10,477 seconds on Intel macOS per batch for that case alone, with the original baseline standing in for the candidate. Use these measurements to prioritize feasibility checks. The draft parameters for freeze must be supported by passing native and original-baseline calibration on all three platforms. See [T015 evidence](tasks.md#phase-2-foundational-blocking-prerequisites).
+
 ## Sources
 
 - [Unicorn 2.1.5 Rust API](https://docs.rs/unicorn-engine/2.1.5/unicorn_engine/struct.Unicorn.html)
@@ -88,7 +104,7 @@ Reviewed the current Cargo manifest, execution and bridge symbols through CodeGr
 
 ## Resolution
 
-All design unknowns have decisions above. Runtime bottleneck ranking, calibrated case sizes, baseline SHA and observed speedups are evidence produced by the implementation workflow, with explicit failure states. They are not assumed results or permission to relax the specification.
+The baseline revision, candidate starting point and build identity design are established above. Full-category profiles, passing calibration, frozen case sizes, and stable acceptance results remain evidence to collect during implementation.
 
 ## Verified jq 1.8.1 asset identities
 

@@ -27,6 +27,11 @@
   "baseline_runtime": {
     "revision": "0daeb898a38c337f36b4de09dc3bedb427ad3c4b",
     "lockfile_sha256": "c357621ba15612a2bc371bc7e211ec89cd292a1b0babe889dc407f842a4a4c32",
+    "unicorn_source": {
+      "kind": "registry",
+      "version": "2.1.5",
+      "registry_checksum": "685282714d35a6fbfed0ae14d81bb11c91838bc7a165cac778321679a7bb91d8"
+    },
     "target": "x86_64",
     "profile": "release",
     "cargo_flags": [

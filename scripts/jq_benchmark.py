@@ -14,10 +14,16 @@ import subprocess
 import sys
 import statistics
 import time
+import tomllib
 import uuid
 
 from benchmark_process import run_posix
 from jq_benchmark_stats import diagnose_batch
+
+
+UNICORN_PACKAGE = "unicorn-engine-sys"
+UNICORN_VERSION = "2.1.5"
+UNICORN_VENDOR_PATH = "vendor/unicorn-engine-sys-2.1.5"
 
 
 def add_path(parser: argparse.ArgumentParser, name: str, *, required: bool = True, action: str | None = None) -> None:
@@ -108,8 +114,11 @@ def validate_manifest(manifest: object, *, require_frozen: bool = False) -> list
     if not isinstance(environment, dict) or any(not isinstance(value, str) for value in environment.values()):
         errors.append("environment_allowlist must contain only string values")
     policy = manifest.get("sample_policy")
-    if not isinstance(policy, dict) or any(not isinstance(policy.get(k), int) or isinstance(policy.get(k), bool) or policy[k] < n for k, n in (("initial", 1), ("warmup", 3), ("measured", 10))):
-        errors.append("sample_policy must include initial>=1, warmup>=3, measured>=10")
+    if (not isinstance(policy, dict)
+            or type(policy.get("initial")) is not int or policy["initial"] != 1
+            or type(policy.get("warmup")) is not int or policy["warmup"] < 3
+            or type(policy.get("measured")) is not int or policy["measured"] < 10):
+        errors.append("sample_policy must include initial=1, warmup>=3, measured>=10")
     assets = manifest.get("asset_records")
     if not isinstance(assets, dict) or not {"guest", "linux-native", "windows-native", "intel-macos-native"}.issubset(assets):
         errors.append("asset_records must pin guest and all three native jq assets")
@@ -120,6 +129,8 @@ def validate_manifest(manifest: object, *, require_frozen: bool = False) -> list
             or not isinstance(baseline.get("revision"), str)
             or not re.fullmatch(r"[0-9a-f]{40}", baseline["revision"])):
         errors.append("baseline_runtime must pin a full lowercase 40-character source revision")
+    elif not _valid_unicorn_source(baseline.get("unicorn_source"), kind="registry"):
+        errors.append("baseline_runtime.unicorn_source must identify the locked registry Unicorn package")
     cases = manifest.get("workload_cases")
     if not isinstance(cases, list):
         errors.append("workload_cases must be an array")
@@ -230,7 +241,79 @@ def read_build_metadata(path: Path) -> dict:
     for name in ("binary_sha256", "lockfile_sha256"):
         if not re.fullmatch(r"[0-9a-f]{64}", metadata[name]):
             raise ValueError(f"build metadata {name} must be a lowercase SHA-256 digest")
+    if "unicorn_source" in metadata and not _valid_unicorn_source(metadata["unicorn_source"]):
+        raise ValueError("build metadata unicorn_source is invalid")
     return metadata
+
+
+def _valid_unicorn_source(value: object, *, kind: str | None = None) -> bool:
+    if not isinstance(value, dict) or value.get("kind") not in ("registry", "vendored"):
+        return False
+    if kind is not None and value.get("kind") != kind:
+        return False
+    if value.get("version") != UNICORN_VERSION:
+        return False
+    if value["kind"] == "registry":
+        return (set(value) == {"kind", "version", "registry_checksum"}
+                and isinstance(value.get("registry_checksum"), str)
+                and re.fullmatch(r"[0-9a-f]{64}", value["registry_checksum"]) is not None)
+    return (set(value) == {"kind", "version", "vendor_path", "vendor_tree_oid"}
+            and value.get("vendor_path") == UNICORN_VENDOR_PATH
+            and isinstance(value.get("vendor_tree_oid"), str)
+            and re.fullmatch(r"[0-9a-f]{40}", value["vendor_tree_oid"]) is not None)
+
+
+def unicorn_source_identity(repository: Path, revision: str) -> dict[str, str]:
+    """Identify the exact Unicorn package resolved by a locked Cargo build."""
+    root = repository.resolve()
+    command = ["cargo", "metadata", "--manifest-path", str(root / "Cargo.toml"),
+               "--locked", "--format-version", "1"]
+    result = subprocess.run(command, cwd=root, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        raise ValueError(f"cargo metadata failed for {root}: {result.stderr.strip()}")
+    try:
+        packages = json.loads(result.stdout)["packages"]
+    except (json.JSONDecodeError, KeyError, TypeError) as error:
+        raise ValueError("cargo metadata returned an invalid package list") from error
+    matches = [package for package in packages if package.get("name") == UNICORN_PACKAGE]
+    if len(matches) != 1 or matches[0].get("version") != UNICORN_VERSION:
+        raise ValueError(f"Cargo must resolve exactly one {UNICORN_PACKAGE} {UNICORN_VERSION} package")
+    package = matches[0]
+    lock_path = root / "Cargo.lock"
+    try:
+        lock_packages = tomllib.loads(lock_path.read_text(encoding="utf-8"))["package"]
+    except (OSError, KeyError, tomllib.TOMLDecodeError) as error:
+        raise ValueError(f"cannot read Cargo.lock for Unicorn identity: {error}") from error
+    locked = [item for item in lock_packages
+              if item.get("name") == UNICORN_PACKAGE and item.get("version") == UNICORN_VERSION]
+    if len(locked) != 1:
+        raise ValueError(f"Cargo.lock must contain exactly one {UNICORN_PACKAGE} {UNICORN_VERSION} package")
+
+    source = package.get("source")
+    if isinstance(source, str) and source.startswith("registry+"):
+        checksum = locked[0].get("checksum")
+        if (locked[0].get("source") != source or not isinstance(checksum, str)
+                or re.fullmatch(r"[0-9a-f]{64}", checksum) is None):
+            raise ValueError("registry Unicorn package does not match its locked source and checksum")
+        return {"kind": "registry", "version": UNICORN_VERSION, "registry_checksum": checksum}
+
+    if source is not None:
+        raise ValueError(f"unsupported Unicorn package source: {source}")
+    try:
+        package_manifest = Path(package["manifest_path"]).resolve()
+        relative_manifest = package_manifest.relative_to(root).as_posix()
+    except (KeyError, OSError, ValueError) as error:
+        raise ValueError("path-based Unicorn package is outside the locked build repository") from error
+    expected_manifest = f"{UNICORN_VENDOR_PATH}/Cargo.toml"
+    if relative_manifest != expected_manifest or "source" in locked[0]:
+        raise ValueError("path-based Unicorn package does not match the declared vendor directory")
+    tree = subprocess.run(["git", "rev-parse", f"{revision}:{UNICORN_VENDOR_PATH}"], cwd=root,
+                          capture_output=True, text=True, check=False)
+    vendor_tree_oid = tree.stdout.strip()
+    if tree.returncode != 0 or re.fullmatch(r"[0-9a-f]{40}", vendor_tree_oid) is None:
+        raise ValueError(f"cannot resolve vendored Unicorn tree from commit {revision}")
+    return {"kind": "vendored", "version": UNICORN_VERSION,
+            "vendor_path": UNICORN_VENDOR_PATH, "vendor_tree_oid": vendor_tree_oid}
 
 
 def executable_identity(path: Path, *, role: str, expected_sha256: str, version_args: list[str],
@@ -250,9 +333,10 @@ def executable_identity(path: Path, *, role: str, expected_sha256: str, version_
         "executable_sha256": digest,
         "asset_revision_identifier": asset_or_revision,
         "version_output": version_output,
-        "jq_guest_sha256": guest_sha256,
         "distributable_filename": path.name,
     }
+    if guest_sha256 is not None:
+        identity["jq_guest_sha256"] = guest_sha256
     if build_metadata is not None:
         if build_metadata.get("binary_sha256") != digest:
             raise ValueError(f"{role} build metadata binary hash does not match executable")
@@ -273,6 +357,9 @@ def validate_baseline_identity(manifest: dict, metadata: dict, batch_identity: d
     expected = manifest["baseline_runtime"]["revision"]
     if metadata["source_sha"] != expected:
         raise ValueError(f"baseline runtime revision mismatch: expected {expected}, got {metadata['source_sha']}")
+    expected_unicorn = manifest["baseline_runtime"].get("unicorn_source")
+    if expected_unicorn is not None and metadata.get("unicorn_source") != expected_unicorn:
+        raise ValueError("baseline Unicorn source identity mismatch")
     if batch_identity is not None and metadata != batch_identity:
         raise ValueError("batch build identity changed")
 
@@ -300,6 +387,16 @@ def validate_candidate_identity(repository: Path, revision: str, metadata: dict)
     digest = hashlib.sha256(lockfile.stdout).hexdigest()
     if metadata["lockfile_sha256"] != digest:
         raise ValueError("candidate metadata lockfile hash differs from candidate commit Cargo.lock")
+    vendor_tree = subprocess.run(
+        ["git", "rev-parse", f"{revision}:{UNICORN_VENDOR_PATH}"], cwd=repository,
+        capture_output=True, text=True, check=False,
+    )
+    tree_oid = vendor_tree.stdout.strip()
+    expected_unicorn = {"kind": "vendored", "version": UNICORN_VERSION,
+                        "vendor_path": UNICORN_VENDOR_PATH, "vendor_tree_oid": tree_oid}
+    if (vendor_tree.returncode != 0 or re.fullmatch(r"[0-9a-f]{40}", tree_oid) is None
+            or metadata.get("unicorn_source") != expected_unicorn):
+        raise ValueError("candidate metadata Unicorn source differs from the vendored tree in its commit")
 
 
 def _generator_revision(generator: Path) -> str:
@@ -348,7 +445,7 @@ def host_identity() -> dict:
         "os_version": platform.platform(),
         "workflow_run_id": os.environ.get("GITHUB_RUN_ID"),
         "job_id": os.environ.get("GITHUB_JOB"),
-        "runner_instance_id": os.environ.get("GITHUB_RUNNER_ID", os.environ.get("RUNNER_NAME")),
+        "runner_instance_id": os.environ.get("GITHUB_RUNNER_ID", os.environ.get("RUNNER_NAME", platform.node())),
     }
 
 
@@ -453,6 +550,7 @@ def calibrate(args: argparse.Namespace) -> int:
     report.mkdir(parents=True)
     env = comparison_environment(manifest)
     env["RECARVE_GUEST_ENV"] = ",".join(manifest["environment_allowlist"].keys())
+    host["measurement_environment"] = dict(env)
     payload = {"schema_version": 1, "kind": "calibration", "status": "running", "host": host,
         "manifest_id": manifest.get("manifest_id") or manifest_id(manifest), "manifest_sha256": _sha(args.manifest),
         "jq_version": manifest["jq_version"], "baseline_metadata": metadata, "native_identity": native_identity,
@@ -601,6 +699,7 @@ def freeze(args: argparse.Namespace) -> int:
         if (not isinstance(baseline_metadata, dict)
                 or baseline_metadata.get("source_sha") != draft["baseline_runtime"]["revision"]
                 or baseline_metadata.get("lockfile_sha256") != draft["baseline_runtime"].get("lockfile_sha256")
+                or baseline_metadata.get("unicorn_source") != draft["baseline_runtime"].get("unicorn_source")
                 or not isinstance(baseline_metadata.get("rustc_version"), str)
                 or not re.match(r"^rustc 1\.90\.0(?:\s|$)", baseline_metadata["rustc_version"])):
             raise ValueError(f"calibration baseline revision mismatch: {report_path}")
@@ -689,12 +788,15 @@ def _build_role_identity(executable: Path, metadata: dict, role: str, guest_sha:
     digest = _sha(executable)
     if metadata["binary_sha256"] != digest:
         raise ValueError(f"{role} metadata binary hash mismatch")
-    return {"role": role, "executable_sha256": digest, "asset_revision_identifier": metadata["source_sha"],
+    identity = {"role": role, "executable_sha256": digest, "asset_revision_identifier": metadata["source_sha"],
         "version_output": f"Recarve source {metadata['source_sha']} with jq {guest_sha}", "jq_guest_sha256": guest_sha,
         "full_source_sha": metadata["source_sha"], "lockfile_sha256": metadata["lockfile_sha256"],
         "rust_c_compiler_versions": {"rustc": metadata["rustc_version"], "c_compiler": metadata.get("c_compiler_version")},
         "build_profile_and_flags": metadata["build_command"], "target_triple": metadata.get("target_triple"),
         "distributable_filename": executable.name}
+    if "unicorn_source" in metadata:
+        identity["unicorn_source"] = metadata["unicorn_source"]
+    return identity
 
 
 def execution_orders(policy: dict) -> list[list[str]]:
@@ -746,6 +848,7 @@ def collect(args: argparse.Namespace) -> int:
     report.mkdir(parents=True)
     env = comparison_environment(manifest)
     env["RECARVE_GUEST_ENV"] = ",".join(manifest["environment_allowlist"].keys())
+    host["measurement_environment"] = dict(env)
     result = {"schema_version": 1, "report_id": str(uuid.uuid4()), "manifest_id": manifest["manifest_id"],
         "manifest_sha256": _sha(args.manifest), "host": host, "executable_identities": identities,
         "batch_id": args.batch, "sample_policy": policy, "cases": [c["case_id"] for c in manifest["workload_cases"]],
@@ -788,7 +891,14 @@ def collect(args: argparse.Namespace) -> int:
                     _atomic_json(report / "results.json", result)
     result["collection_status"] = "passed" if all(s["correctness"] == "passed" and s["execution_status"] == "completed" for s in result["samples"]) else "failed"
     _atomic_json(report / "results.json", result)
-    _atomic_json(report / "diagnostic.json", diagnose_batch(result, manifest))
+    diagnostic = diagnose_batch(result, manifest, report)
+    if diagnostic["report_validation"]["errors"] or diagnostic["report_validation"]["incomplete"]:
+        result["collection_status"] = "incomplete"
+        _atomic_json(report / "results.json", result)
+        diagnostic = diagnose_batch(result, manifest, report)
+    _atomic_json(report / "diagnostic.json", diagnostic)
+    if diagnostic["report_validation"]["errors"] or diagnostic["report_validation"]["incomplete"]:
+        return 2
     return 0 if result["collection_status"] == "passed" else 1
 
 

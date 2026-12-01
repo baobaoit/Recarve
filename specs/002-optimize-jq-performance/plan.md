@@ -1,18 +1,18 @@
 # Implementation Plan: Optimize jq Performance Across x86_64 Hosts
 
-**Branch**: `test` (current checkout) | **Date**: 2026-11-30 | **Spec**: [spec.md](spec.md)
+**Branch**: `test` (Git checkout) | **Revised**: 2026-12-01 | **Spec**: [spec.md](spec.md)
 
 **Input**: `specs/002-optimize-jq-performance/spec.md`; Spec Kit feature identifier `002-optimize-jq-performance`.
 
 ## Summary
 
-Deliver at least 2x geometric mean processing speedup against pre-change Recarve independently on Windows, Linux and Intel macOS, with existing jq compatibility preserved. First establish deterministic workloads, immutable baseline identities and paired native/baseline/candidate measurements. Use profiles to select improvements to heap allocation, guest-memory operations, bridge dispatch and I/O copies. Acceptance comes from two stable GitHub Actions batches per host. Native-speed goals remain reported longer-term goals.
+Deliver at least 2x geometric mean processing speedup against pre-change Recarve independently on Windows, Linux and Intel macOS, with existing jq compatibility preserved. The original comparison baseline is `0daeb898a38c337f36b4de09dc3bedb427ad3c4b`. The first candidate with vendored inline instruction counting is `c25435d42a776e939d64d562baae0dd337332914`. Validate the candidate's instruction counting on all three hosts and establish which workload sizes the original baseline can complete within runner budgets. Freeze that workload set from baseline and native evidence before measuring the candidate for acceptance. Use two stable GitHub Actions batches per host to evaluate correctness, startup, processing speed and peak memory.
 
 ## Technical Context
 
-**Language/Version**: Rust edition 2024; Python 3.12 for performance tooling. Resolve and record one exact stable Rust version at baseline freeze and use it for both builds.
+**Language/Version**: Rust edition 2024 with pinned Rust 1.90.0 for both comparison builds. Use Python 3.12 for performance tooling and record compiler and target identities on each host.
 
-**Primary Dependencies**: Existing locked Unicorn 2.1.5, object 0.41, libc 0.2, libm 0.2 and getrandom 0.3. Python standard library for orchestration and platform process adapters. jq 1.8.1 verified upstream assets. C toolchain, CMake and libclang remain build prerequisites.
+**Primary Dependencies**: Both roles use `unicorn-engine` 2.1.5 with AArch64 support. The baseline resolves `unicorn-engine-sys` from crates.io. The vendored candidate resolves it from `vendor/unicorn-engine-sys-2.1.5` via Cargo's committed patch configuration. Other runtime dependencies include object 0.41, libc 0.2, libm 0.2 and getrandom 0.3. Use verified upstream jq 1.8.1 assets, Python's standard library, a C toolchain, CMake and libclang.
 
 **Storage**: Versioned manifest and input generator, local generated fixtures, per-batch JSON/Markdown and raw output artifacts. SHA-256 identities; atomic report updates.
 
@@ -26,13 +26,13 @@ Deliver at least 2x geometric mean processing speedup against pre-change Recarve
 
 **Constraints**: Existing 64 MiB guest heap, 64 KiB stack and guest-memory limits; same frozen instruction and wall-time limits for both Recarve builds; preserve errno, partial I/O, output ordering and callback behavior. No benchmark-specific behavior in production runtime. Same runner instance for each three-executable comparison; <=10% batch median drift. First large native cases take >=1 second at calibration. Runner timeouts produce incomplete results.
 
-**Scale/Scope**: Three startup cases and twelve processing cases (small/large across six categories), three executables, two batches per host, one initial + three warm-ups + at least ten measured fresh invocations per executable/case. Six batch jobs plus calibration, compatibility and summary jobs. Dataset sizes and time budgets are frozen before runtime changes.
+**Scale/Scope**: Three startup cases and twelve processing cases (small/large across six categories), three executables, two batches per host, one initial + three warm-ups + at least ten measured fresh invocations per executable/case. Six batch jobs plus calibration, compatibility and summary jobs. Freeze input identities, sizes and limits before using any candidate measurement for acceptance.
 
 ## Constitution Check
 
 *Pre-research gate*: `.specify/memory/constitution.md` is an unfilled template. Example principles are not adopted rules. No constitution violations or missing approvals are inferred. Repository guidance governs module placement, Rust conventions, checked guest-memory access, errno helpers, and fixture comparisons.
 
-*Post-design gate*: Pass. The design preserves the execution command and runtime limits, keeps behavior in existing modules, uses locked dependencies, defines regression coverage, and adds only performance-related tooling and design artifacts. No engine replacement, unsafe guest pointer path or output buffering change is required. Benchmark failures and unstable results remain visible. No unjustified gate violations.
+*Post-design gate*: Pass. The design keeps the existing runtime entry point and limits, validates normal locked builds and guest behavior with focused probes, and retains failed and incomplete benchmark evidence. The vendored change stays within the existing execution engine and its upstream licensing.
 
 ## Project Structure
 
@@ -42,6 +42,7 @@ Deliver at least 2x geometric mean processing speedup against pre-change Recarve
 specs/002-optimize-jq-performance/
   spec.md
   plan.md
+  tasks.md
   research.md
   data-model.md
   quickstart.md
@@ -61,38 +62,47 @@ src/
 scripts/
   jq_compat.py        # retain compatibility interface
   test_jq_compat.py
-  jq_benchmark.py     # proposed calibration, collection and summaries
-  benchmark_process.py # proposed process timing and peak-memory adapters
-  test_jq_benchmark.py # proposed report/statistics/failure regressions
-  test_benchmark_process.py # proposed child lifecycle and metric checks
+  jq_benchmark.py     # calibration, freeze and collection
+  jq_benchmark_stats.py # diagnostic statistics
+  benchmark_process.py # process timing and peak-memory adapters
+  test_jq_benchmark.py # manifest and collector contract tests
+  test_benchmark_process.py # child lifecycle and metric checks
 benchmarks/jq/
-  draft.json          # proposed pre-freeze calibration manifest
-  manifest.json       # proposed frozen workload and asset identities
-  generate_inputs.py  # proposed deterministic bounded datasets
+  draft.json          # pre-freeze calibration manifest
+  manifest.json       # pending frozen workload and asset identities
+  generate_inputs.py  # deterministic bounded datasets
+  experiments/check-unicorn-count.c
+  experiments/unicorn-inline-count.patch
+vendor/
+  README.md
+  unicorn-engine-sys-2.1.5/
 .github/workflows/
-  jq-performance.yml  # proposed calibration and paired matrix
+  jq-performance.yml  # calibration and filter diagnostics, paired matrix pending
+  jq-rolling.yml       # exploratory aggregate comparisons
   jq-compatibility.yml
   arm64-reference.yml
   milestone-validation.yml
 ```
 
-**Structure Decision**: Extend the existing single CLI repository. Keep measurement process adapters separate from statistical evaluation so lifecycle and failure semantics can be checked independently. Proposed paths are implementation deliverables, not files created by planning. Generate datasets and raw reports under `target/jq-benchmark/` to avoid repository clutter.
+**Structure Decision**: Extend the existing CLI repository. Keep process measurement and statistical evaluation separate. Generate datasets and raw reports under `target/jq-benchmark/` and retain CI artifacts by revision and attempt.
 
 ## Phase 0 - Research outcome
 
-[research.md](research.md) records source-derived optimization candidates, asset acquisition, workload calibration, exact child-memory measurement, batch statistics and rejected alternatives. All planning unknowns are resolved. An empirical bottleneck ranking and viable frozen workload set remain required implementation evidence. No performance gain is claimed yet.
+[Research](research.md#7-vendored-unicorn-follow-up) records why the candidate uses inline counting, the limits of the current rolling evidence, and how to prove which dependency was built. The draft, process adapters, calibration, freeze, collection, role-specific lockfile check and single-batch statistics are in the repository. Their outstanding verification is tracked in [tasks.md](tasks.md). The frozen manifest, final summarizer and acceptance workflow are outstanding. The recorded calibration and filter probe show that workload feasibility is still the gate for formal comparisons.
 
 ## Phase 1 - Design and implementation sequence
 
-1. Add benchmark schema validation, deterministic bounded datasets and per-platform child measurement adapters. Pin asset hashes and the Rust toolchain used for comparison. Add contract regressions for invalid reports, missing cases, zero durations, metric failures and lifecycle cleanup.
-2. Record the full baseline runtime revision before any runtime optimization. Build it with `--release --locked` in an isolated checkout and target directory. Preserve its complete lockfile/build identity. Calibrate all native hosts and verify baseline guest correctness and limits. Freeze one manifest across the matrix before profiling-driven optimization begins.
-3. Collect diagnostic profiles separately from acceptance batches. Rank time in allocation scans, memory-region queries/string scans, bridge callbacks, guest execution and I/O. First implement the dominant source-supported candidate. Re-measure with the same manifest and retain only correctness-preserving changes. Proceed to subsequent candidates as needed to meet all gates.
-4. For heap changes, represent and coalesce free spans without changing ownership on failure. For memory changes, batch metadata access within an operation and bound chunk reads by valid regions and early exits. For dispatch changes, validate slot indexes and preserve nested callbacks. For I/O changes, reduce buffer allocation while retaining existing synchronous error and flush behavior.
-5. Add native fixtures and focused Rust regressions for the changed behavior. Re-run current Cargo, formatting and compatibility checks. Pin candidate identity to an immutable revision before acceptance. Acceptance builds use normal release settings and exclude diagnostics.
-6. Run two full batches per host using the same binaries/manifest in each pair. Each batch job builds or retrieves all three executables and collects its complete comparison on one runner. Keep the current manual workflow policy using `workflow_dispatch` and `workflow_call`; no new automatic trigger is required by this feature. Use `fail-fast: false`, `contents: read`, immutable baseline/candidate inputs, and always upload partial reports.
-7. Final summary validates every expected host/batch/case, output comparison, memory metric, stability and compatibility result before calculating acceptance. Failed and inconclusive states exit nonzero. Report native proximity separately. If 2x is not achieved, optimization remains unfinished and reports identify the remaining gaps.
+1. **Verify the inputs to measurement (T001, T009–T013, T016).** Confirm asset hashes and baseline build metadata against retained reports. Complete collector tests through its normal entry point using distinct valid lockfiles, all six role orders, identical frozen limits for both Recarve builds, exact results and retained failures. Validate partial and complete report shapes and exercise the smoke lifecycle. Finish calibration and freeze validation using raw evidence.
+2. **Check the vendored counter (T022, T031–T032).** Record which Unicorn source Cargo resolved for each locked release build and validate it against the revision being measured. Exercise exact limits, repeated starts, transitions to and from unlimited Unicorn execution, bounded hooks and immediate stops through the ordinary dependency on each target host. Replay existing native nested `qsort` and `atexit` fixtures and compare the jq compatibility reports for the two revisions. This correctness work can run while calibration is open.
+3. **Resolve baseline feasibility (T015).** Use only host-native jq and the original pre-change runtime to choose draft workload parameters. For each large case measure native median and baseline completion with fixed limits, exact output and a valid peak-memory metric. Check the projected time for all 15 cases against actual runner budgets. Freeze only after Linux, Windows and Intel macOS reports qualify. Preserve the failing cases and estimates if current workloads cannot fit, so a change to the specification would be an explicit decision.
+4. **Write the final readers and workflows (T024, T026, T028–T033).** Complete startup distributions, two-batch validation, compatibility indexing and `summarize` with synthetic evidence while T015 is open. Have CI fetch explicit baseline and candidate SHAs, build the locked executables once per host, and use the same executable bytes and metadata for both batch jobs on that host. Always retain per-attempt artifacts and evaluate missing evidence as inconclusive. Keep the existing calibration mode separate.
+5. **Measure the vendored build and select further work (T017–T021, T023, T025, T027).** After freeze, run paired processing and startup measurements. Inspect the Intel macOS peak-memory ratio and profile across all remaining categories. Use baseline and vendored-candidate profiles to distinguish costs already reduced by inline counting from residual guest execution, heap, memory, dispatch, I/O and startup costs. Pursue the changes the profiles justify. Recheck the frozen workload and compatibility with each retained revision.
+6. **Evaluate the final revision (T034–T037).** Run the two complete batches on each host against the immutable baseline. Verify all cases, output comparisons, memory metrics, stability and compatibility before evaluating the acceptance gates. Report every failed or inconclusive result and show progress toward native speed separately.
 
 ## Validation design
+
+- The ordinary locked release dependency must match the existing Unicorn instruction-count probe's results for PC, register values, hit counts and immediate stops. Use Recarve's native-reference fixtures for Darwin callback ordering, nested bridge return behavior and termination. Keep all probes outside timed samples.
+- Build identity checks distinguish a registry copy from the committed vendored source. Verify resolved dependency, role-specific lockfile, full revision, toolchain and executable hash. See [the build identity contract](contracts/benchmark.md#build-identity).
 
 - Heap regressions cover split/coalesce, fragmentation and reuse, zero-size allocation, exhaustion and realloc failure preservation.
 - Memory fixtures cover NUL/mismatch before inaccessible pages, zero-length inputs, permissions, overflow, overlap and scan limits. Compare return values and diagnostics against existing native behavior.
@@ -102,10 +112,10 @@ benchmarks/jq/
 
 ## Risks and handling
 
-- A native-second workload can be extremely slow under emulation. Calibration verifies guest completion within frozen budgets before runtime changes. An impossible calibration or job timeout yields failed feasibility evidence; it cannot silently remove a category or count as progress.
+- A native-second workload can be extremely slow under emulation. Check each native median, original baseline completion and the total job budget before freeze. Preserve evidence for any category that cannot fit the full design.
 - Shared runner images and CPU models vary. Record identities, compare paired executions in one instance, and require stable batches. Preserve unsuccessful attempts rather than selecting favorable samples.
 - Memory metrics differ by OS. Compare only identical per-host metric kinds. Never aggregate resident and committed bytes into one cross-platform memory statistic.
-- A 2x improvement on every host is an acceptance target with unproven feasibility. Profiling selects work, while final paired evidence determines completion.
+- The rolling candidate's aggregate was faster on all three hosts. Intel macOS peak RSS rose about 25.5% in that single run. Treat it as a case to investigate in repeated measurements before accepting the candidate. Two complete paired batches determine whether the speed and memory gates pass.
 - Optional release tuning is evaluated independently with recorded flags and standard distributable builds. Avoid target-cpu=native settings that would make published executables host-specific.
 
 ## Complexity Tracking

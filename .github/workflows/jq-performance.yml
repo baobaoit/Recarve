@@ -128,7 +128,9 @@ jobs:
           HOST_NAME: ${{ matrix.host }}
         run: |
           python - <<'PY'
-          import hashlib,json,os,pathlib,platform,subprocess
+          import hashlib,json,os,pathlib,platform,subprocess,sys
+          sys.path.insert(0,str(pathlib.Path('scripts').resolve()))
+          import jq_benchmark
           binary=pathlib.Path('target/baseline/release/recarve.exe' if os.name=='nt' else 'target/baseline/release/recarve')
           def digest(p): return hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
           def version(*a): return subprocess.check_output(a,text=True,stderr=subprocess.STDOUT).strip()
@@ -143,6 +145,7 @@ jobs:
                 'cargo_version':version('cargo','--version'),'build_command':['cargo','build','--release','--locked'],
                 'host':os.environ['HOST_NAME'],'os_version':platform.platform(),
                 'runner_image_version':os.environ.get('ImageVersion',os.environ.get('ImageOS'))}
+          meta['unicorn_source']=jq_benchmark.unicorn_source_identity(pathlib.Path('immutable-baseline'),os.environ['BASELINE_SHA'])
           pathlib.Path('baseline').mkdir(exist_ok=True)
           pathlib.Path('baseline/metadata.json').write_text(json.dumps(meta,indent=2)+'\n',encoding='utf-8')
           destination=pathlib.Path('baseline')/binary.name

@@ -1,6 +1,12 @@
 # Contract: jq Performance Commands and Reports
 
-These are proposed interfaces to implement. The runtime command remains `recarve run <arm64-mach-o> [jq arguments...]`. Benchmark commands are repository maintenance tooling, invoked with Python 3.12 from the repository root. Arguments are passed directly as arrays to child processes. File paths containing spaces are supported.
+The runtime command is `recarve run <arm64-mach-o> [jq arguments...]`. Benchmark commands are repository maintenance tooling, invoked with Python 3.12 from the repository root. Arguments are passed directly as arrays to child processes. File paths containing spaces are supported. The final `summarize` evaluator and acceptance CI are planned interfaces.
+
+## Build identity
+
+Build both roles with `cargo build --release --locked` using their own immutable checkouts and separate target directories. Verify the checkout revision and exact `Cargo.lock` bytes before building. Run Cargo dependency resolution under the same configuration used for the build. Confirm that the original baseline selects registry `unicorn-engine-sys` 2.1.5 and that the candidate selects the committed local package. For the candidate, verify the resolved manifest is under the expected `vendor_path` and record its tree ID from Git. Acceptance uses the candidate's committed Cargo configuration.
+
+Write [build metadata](../data-model.md#buildmetadata) beside each measured executable. The collector verifies both binary digests and the role-specific source and lockfile identities. For acceptance, carry the recorded `unicorn_source` into the executable identity and validate it against the role and its committed source. Reuse identical executable bytes and metadata in both batches on the same host. Keep dependency checks and behavior probes outside timed samples.
 
 ## Manifest and fixture preparation
 
@@ -28,7 +34,7 @@ python scripts/jq_benchmark.py freeze
   --output <manifest.json>
 ```
 
-Require all categories/sizes/startup cases, consistent inputs and asset identities, baseline success and large native medians >=1 second. Emit an immutable manifest with verified input hashes and calibration references. Fail if the requested output already contains a different frozen manifest. Commit the manifest and generator before runtime optimization; changing it requires a new baseline and full recalibration.
+Require all categories/sizes/startup cases, consistent inputs and asset identities, baseline success and large native medians >=1 second. Confirm that the projected work fits the configured runner budgets before adopting the manifest. Emit an immutable manifest with verified input hashes and calibration references. Fail if the requested output already contains a different frozen manifest. Commit the manifest and generator before qualifying candidate measurements. Changes to frozen workloads require a new manifest identity and full recalibration against the original baseline.
 
 ## Collect
 
@@ -78,9 +84,9 @@ The compatibility index references baseline and candidate compatibility reports 
 
 ## CI interface
 
-Proposed `.github/workflows/jq-performance.yml` supports `workflow_dispatch` and `workflow_call`, with immutable `baseline_ref`, `candidate_ref` and manifest identity inputs. The baseline revision is frozen before runtime changes. Validate refs and pass them as action inputs or structured process arguments, never interpolate untrusted values into shell code.
+Extend the existing manual and reusable `jq-performance.yml` interface with an acceptance mode that takes immutable `baseline_ref`, `candidate_ref` and manifest identity inputs. Validate the full commit SHAs and pass them as action inputs or structured process arguments. Fetch the exact candidate commit into the tooling checkout's Git object database for `collect --candidate-ref`.
 
-Calibration is a distinct operation before optimization and produces downloadable calibration evidence. Acceptance uses the frozen checked-in manifest. Matrix host/batch jobs use pinned labels and assert architecture. Every batch compares all three binaries locally, with matching executable identities across the two jobs for a host. Artifact names include host, batch and attempt. Use read-only repository permissions and upload partial evidence with always-run cleanup/report steps. A final always-run summary fails on missing host/batch artifacts. Existing compatibility workflows validate both immutable runtime revisions; their report artifacts feed the evidence index.
+Calibration runs only native jq and the original baseline and produces downloadable calibration evidence. Acceptance uses the frozen checked-in manifest. Build baseline and candidate once per host with matching toolchains and distribute that host's verified artifacts to its batch A and B jobs. Each batch compares all three executables on its own runner. Artifact names include the runtime revision or revision pair, host, batch where applicable and attempt. Use read-only repository permissions and upload partial evidence with always-run cleanup/report steps. The final summary runs even when a job fails and reports missing host/batch artifacts. Pass both explicit runtime revisions to the reusable compatibility workflows and index the corresponding reports against the same pinned Apple Silicon reference.
 
 Runner budget is established during calibration, including predicted full sampling cost and compatibility overhead. A workflow timeout is inconclusive and preserves existing artifacts. Re-running acceptance creates an entirely new two-batch attempt for affected hosts and retains prior evidence. No automatic loop runs indefinitely or claims success by selecting favorable samples.
 

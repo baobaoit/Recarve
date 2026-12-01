@@ -1,27 +1,39 @@
 # Quickstart: Validate jq Performance Improvements
 
-This guide documents the benchmark commands and the evidence required to evaluate a speedup. See [the command contract](contracts/benchmark.md) and [data model](data-model.md).
+Use this guide for baseline calibration and vendored-candidate diagnostics. The final `summarize` command and acceptance CI described below are pending. See [the command contract](contracts/benchmark.md) and [data model](data-model.md).
 
 ## Prerequisites
 
-Use x86_64 Windows, Linux or Intel macOS, Python 3.12, Git and a recorded Rust toolchain supporting edition 2024. Building Unicorn requires a C compiler, CMake and libclang. Use the same toolchains for both runtime builds. Obtain hash-verified jq 1.8.1 guest and host-native release assets specified in the manifest. Prepare the existing Apple Silicon reference and compatibility reports for the baseline and candidate revisions.
+Use x86_64 Windows, Linux or Intel macOS, Python 3.12, Git and Rust 1.90.0. Building Unicorn requires a C compiler, CMake and libclang. Use the same toolchains for both runtime builds. Obtain hash-verified jq 1.8.1 guest and host-native release assets specified in the manifest. Prepare the Apple Silicon reference and compatibility reports for the baseline and candidate revisions.
 
 Acceptance evidence comes from the three GitHub Actions hosts. Local measurements exercise the workflow and help diagnose regressions. Build/download and dataset generation complete before measurement.
 
 ## Build two isolated release executables
 
-Freeze BASELINE_SHA before runtime optimization begins and CANDIDATE_SHA before acceptance. In these shell-neutral commands, substitute full immutable revision values and the recorded Rust toolchain version for uppercase tokens. Use a workspace with enough space for two separate Unicorn builds.
+Use `0daeb898a38c337f36b4de09dc3bedb427ad3c4b` for BASELINE_SHA. For the original vendored candidate, use `c25435d42a776e939d64d562baae0dd337332914` for CANDIDATE_SHA. Substitute the full SHA of any later candidate when evaluating it. Use a workspace with enough space for two separate Unicorn builds.
 
 ```text
-git worktree add --detach ../recarve-baseline BASELINE_SHA
-git worktree add --detach ../recarve-candidate CANDIDATE_SHA
-cargo +RUST_VERSION build --manifest-path ../recarve-baseline/Cargo.toml --release --locked --target-dir target/jq-benchmark/build-baseline
-cargo +RUST_VERSION build --manifest-path ../recarve-candidate/Cargo.toml --release --locked --target-dir target/jq-benchmark/build-candidate
+git -c core.autocrlf=false worktree add --detach ../recarve-baseline BASELINE_SHA
+git -c core.autocrlf=false worktree add --detach ../recarve-candidate CANDIDATE_SHA
+cargo +1.90.0 build --manifest-path ../recarve-baseline/Cargo.toml --release --locked --target-dir target/jq-benchmark/build-baseline
+cargo +1.90.0 build --manifest-path ../recarve-candidate/Cargo.toml --release --locked --target-dir target/jq-benchmark/build-candidate
 ```
 
-Executable paths are `target/jq-benchmark/build-baseline/release/recarve` and `target/jq-benchmark/build-candidate/release/recarve`, with `.exe` on Windows. Hash both files and record revision, toolchain, profile and lockfile identities in collection metadata. Keep the full candidate commit available in the local Git object database. Use its SHA as `CANDIDATE_SHA` and run the following commands from the tooling candidate checkout.
+Executable paths are `target/jq-benchmark/build-baseline/release/recarve` and `target/jq-benchmark/build-candidate/release/recarve`, with `.exe` on Windows. Follow the metadata format for the `metadata.json` beside each executable. Keep the candidate commit available in the tooling repository's local Git object database and run the following commands from that repository. [Build metadata](data-model.md#buildmetadata)
 
-## Calibrate and freeze before optimization
+Check the resolved `unicorn-engine-sys` package before timing.
+
+```text
+cargo +1.90.0 metadata --locked --format-version 1 --manifest-path ../recarve-baseline/Cargo.toml
+cargo +1.90.0 metadata --locked --format-version 1 --manifest-path ../recarve-candidate/Cargo.toml
+git rev-parse CANDIDATE_SHA:vendor/unicorn-engine-sys-2.1.5
+```
+
+Expect a registry package in the baseline and a local package whose manifest is under the candidate's vendor directory. For the original vendored candidate the tree ID is `b92ad70316f5e59cc1047cde4c1a98a78ef93510`. Run the commands using the same Cargo configuration as the builds and record the result with each executable's hash, its own committed lockfile digest and the toolchain identities. [Build identity contract](contracts/benchmark.md#build-identity)
+
+Build metadata records `unicorn_source` from that resolution: the baseline uses registry checksum `685282714d35a6fbfed0ae14d81bb11c91838bc7a165cac778321679a7bb91d8`; the candidate uses the vendor path and tree ID from its full commit. The collector verifies these role identities before accepting samples.
+
+## Calibrate and freeze for acceptance
 
 Generate draft deterministic fixtures, then calibrate separately on each host using that host's native jq and the same pre-change runtime revision. Replace NATIVE_JQ and GUEST_JQ with local verified asset paths and BASELINE with the executable path above.
 
@@ -31,7 +43,7 @@ python scripts/jq_benchmark.py calibrate --manifest benchmarks/jq/draft.json --i
 python scripts/jq_benchmark.py freeze --manifest benchmarks/jq/draft.json --calibration target/jq-benchmark/calibration-linux --calibration target/jq-benchmark/calibration-windows --calibration target/jq-benchmark/calibration-intel-macos --output benchmarks/jq/manifest.json
 ```
 
-The draft is a calibration input prepared during implementation. Transfer reports from all three hosts to the freeze invocation. Expected result is all fifteen cases present, large native calibration medians >=1 second, baseline completion with correct results, feasible full-run budgets, and a frozen manifest identity. Commit the finalized manifest and generator. Only then begin runtime optimization and profiles. If calibration fails, retain failure evidence and resolve dataset/limit feasibility before freezing; do not discard categories.
+Transfer reports from all three hosts to the freeze invocation. Confirm all fifteen cases are present, each large native median is at least one second, the original baseline completes with correct outputs and usable peak-memory data, and the full sampling schedule fits the runner budgets. Record the feasibility results before adopting the frozen manifest and commit it with its generator identity. Retain failures by case and host if any check falls short. Use the frozen inputs for qualifying candidate measurements.
 
 An exploratory Linux check with the verified jq 1.8.1 assets and the Recarve build from [run 46449429360](https://github.com/baobaoit/Recarve/actions/runs/46449429360) found that all six initial 10,000-record large inputs took 0.026–0.136 seconds in one native invocation each. All six guest invocations exhausted the draft limit of 20 million instructions. This check used the build-preparation artifact and redirected output to the null device, so it does not qualify as calibration evidence. Re-run with the pinned baseline and file-backed output before choosing draft sizes or limits.
 
@@ -43,15 +55,15 @@ The workflow's `filter-probe` mode repeats the 350,000-record filter (34,661,450
 
 For a completed, exact-output probe, the filter's projected time in one batch with the baseline standing in for the candidate is `14 × (native median + 2 × baseline time)`. This estimate covers only the filter. A complete projection includes all other cases and runner overhead. If the baseline does not complete in the probe, keep the measured timeout or instruction failure and leave the estimate unset.
 
-Run a rolling Linux comparison of an experimental Unicorn instruction counter with the 600,000-record aggregate.
+To reproduce the checked-in candidate's rolling aggregate comparison on three hosts, substitute the ref that contains the workflow and candidate to measure.
 
 ```bash
-gh workflow run jq-rolling.yml --ref test -f unicorn_candidate=inline-count
+gh workflow run jq-rolling.yml --ref WORKFLOW_REF -f unicorn_candidate=stock
 ```
 
-Choose `count-hook` to test the shorter callback path, `inline-count` to test counting in translated ARM64 code, or `stock` to build the candidate from the repository's normal locked dependencies. Each experimental build checks instruction limits and bounded callbacks before running a single complete aggregate process per role on the same runner. Compare exact output and memory alongside time. Treat results from this workflow as diagnostics until the paired acceptance batches are available.
+`stock` selects the ordinary locked build, which includes the vendored patch on revisions with the checked-in Cargo override. The `count-hook` and `inline-count` modes apply separate experimental patches on Linux and run the C probe. The rolling workflows report one aggregate invocation per role. Use those outputs, times and memory metrics for diagnostics.
 
-Once T015 is complete, use T017 profiles to decide which runtime changes to try. Inspect allocator scans and guest memory range validation first for the large filter. Compare their measured share against guest execution, bridge dispatch, and output writes. If scans dominate, evaluate free span tracking (T018) or reuse of mapping metadata within one operation (T019) independently. If output writes or dispatch dominate, evaluate their corresponding candidates (T021 or T020). Keep each candidate only after it matches the reference output and improves the frozen workloads within the memory and regression limits.
+Once T015 is complete, profile the pinned and vendored builds across the frozen processing categories. Compare instruction counting and guest execution with heap, guest-memory, bridge and I/O costs before choosing further changes. Recheck peak RSS on Intel macOS, where the rolling aggregate showed an increase. [Profile and candidate tasks](tasks.md#phase-3-user-story-1---process-json-closer-to-native-speed-priority-p1)
 
 ## Collect paired batches
 
@@ -75,7 +87,9 @@ cargo test --locked
 python -m unittest discover -s scripts -p "test_*.py"
 ```
 
-Run the existing ARM64 reference and jq compatibility workflows for baseline and candidate revisions. Retain report artifacts for every host. The candidate must preserve every previously passing suite group and independent case, plus all benchmark-specific comparisons. Native fixtures exercise whichever runtime behavior was optimized.
+Once the portable instruction-count regression in T022 is available, run `cargo test --release --locked --test unicorn_instruction_count` on Linux, Windows and Intel macOS. Expect the same exact instruction limits, register values and PC, hook hits and stop behavior as the existing C probe. Retain the test logs with the build identities.
+
+Run the ARM64 reference and jq compatibility workflows for the exact baseline and candidate revisions. Review nested `qsort`, `atexit` order and termination in the ARM64 replay. Retain reports on every target host and check that each previously passing suite group and independent case still passes.
 
 ## Evaluate complete evidence
 
@@ -87,4 +101,4 @@ python scripts/jq_benchmark.py summarize --manifest benchmarks/jq/manifest.json 
 
 Expected result is a complete JSON report and readable summary. Each host in both batches must reach >=2x geometric mean processing speedup, keep each case at or below 1.10 times pre-change elapsed time, keep large-case peak memory within 20%, preserve correctness, and show <=10% median batch drift for every role/case. Report native slowdown and startup added milliseconds separately. Missing, failed or inconclusive evidence exits nonzero.
 
-For CI acceptance, dispatch the proposed jq-performance workflow with frozen baseline/candidate revision and manifest inputs. Download all artifacts and inspect `comparison.json` and `summary.md`. Unstable results require new complete paired measurements for that host, with previous attempts retained. Finishing a workflow successfully is insufficient if the performance summary does not pass every acceptance gate.
+Once the acceptance workflow is available, dispatch it with the frozen manifest identity and the full baseline and candidate revision SHAs. Inspect `comparison.json`, `summary.md`, the raw correctness captures and the build metadata. For unstable results, rerun both batches on the affected host and retain the previous reports.
