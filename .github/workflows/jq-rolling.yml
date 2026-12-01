@@ -1,6 +1,11 @@
 name: Measure rolling jq runtime candidate
 on:
   workflow_dispatch:
+    inputs:
+      profile_only:
+        type: boolean
+        description: Sample the baseline without running the timed comparison
+        default: false
 permissions:
   contents: read
 jobs:
@@ -22,6 +27,8 @@ jobs:
       - run: cargo build --release --locked && cargo build --release --locked --manifest-path baseline/Cargo.toml
       - name: Compare complete aggregate invocations
         shell: bash
+        env:
+          PROFILE_ONLY: ${{ inputs.profile_only }}
         run: |
           mkdir evidence
           python - <<'PY'
@@ -38,6 +45,7 @@ jobs:
           assert hashlib.sha256(data).hexdigest() == 'e52134011e4cb14608a5326c0fcb7b22e99bba906f74873ad65ef41d1e394b12'
           fixture = root/'aggregate.jsonl'
           fixture.write_bytes(data)
+          del data
           assets = {}
           for key in ('linux-native','guest'):
               a = draft['asset_records'][key]
@@ -46,6 +54,8 @@ jobs:
               assert hashlib.sha256(dest.read_bytes()).hexdigest() == a['sha256']
               dest.chmod(0o755)
               assets[key] = str(dest)
+          if os.environ.get("PROFILE_ONLY") == "true":
+              sys.exit(0)
           env = dict(os.environ, LC_ALL='C', TZ='UTC', RECARVE_INSTRUCTION_LIMIT='100000000000')
           expected = (str(sum(range(600000)))+'\n').encode()
           passed = True
@@ -64,11 +74,12 @@ jobs:
         if: always() && hashFiles('aggregate.jsonl') != ''
         shell: bash
         run: |
-          perf_path=$(find /usr/lib/linux-tools -type f -name perf 2>/dev/null | sort -V | tail -1) || true
+          perf_path=$(find -L /usr/lib/linux-tools -type f -name perf 2>/dev/null | sort -V | tail -1) || true
           if [ -z "$perf_path" ]; then
             sudo apt-get install -y linux-tools-generic
-            perf_path=$(find /usr/lib/linux-tools -type f -name perf | sort -V | tail -1)
+            perf_path=$(find -L /usr/lib/linux-tools -type f -name perf | sort -V | tail -1)
           fi
+          test -x "$perf_path"
           set +e
           sudo "$perf_path" record -F 99 -e cpu-clock:u -o /tmp/recarve-perf.data -- \
             timeout 20s env RECARVE_INSTRUCTION_LIMIT=100000000000 \
