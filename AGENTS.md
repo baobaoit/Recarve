@@ -2,11 +2,12 @@
 
 ## Project Structure
 
-Recarve is a Rust 2024 CLI for inspecting and running macOS ARM64 Mach-O programs on x86_64 hosts using Unicorn. The CLI entry point is `src/main.rs`. Mach-O inspection lives in `src/inspect.rs`, and loading and fixups live in `src/executable.rs`. Darwin imports are dispatched through `src/libsystem.rs`, with guest behavior split into modules such as `files.rs`, `memory.rs`, and `process.rs`. The workflows in `.github/workflows/` build or download test fixtures. The jq compatibility harness is `scripts/jq_compat.py`.
+Recarve is a Rust 2024 CLI for inspecting and running macOS ARM64 Mach-O programs on x86_64 hosts using Unicorn. The CLI entry point is `src/main.rs`. Mach-O inspection lives in `src/inspect.rs`, and loading and fixups live in `src/executable.rs`. Darwin imports are dispatched through `src/libsystem.rs`, with guest behavior split into modules such as `src/files.rs`, `src/heap.rs`, `src/memory.rs`, and `src/process.rs`. The jq compatibility and benchmark harnesses are `scripts/jq_compat.py` and `scripts/jq_benchmark.py`. Workload definitions and the input generator live in `benchmarks/jq/`.
 
 ## Build and Run
 
 - `cargo build --release --locked` builds the optimized CLI using the committed lockfile. Building Unicorn from source requires a C toolchain, CMake, and libclang.
+- Cargo uses the vendored `unicorn-engine-sys` 2.1.5 with a patch that counts instructions in translated ARM64 code. See [vendor/README.md](vendor/README.md) for the upstream source and patch. Recheck instruction-limit and callback behavior when updating Unicorn or the patch.
 - `cargo run --locked -- inspect ./jq-macos-arm64` shows Mach-O metadata. Add `--imports` immediately after `inspect` to list imported symbols instead.
 - `cargo run --locked -- run ./jq-macos-arm64 --version` runs the guest executable and passes it the version flag.
 - `cargo fmt --all -- --check` checks Rust formatting. Run `cargo fmt --all` to apply it.
@@ -27,7 +28,8 @@ Run `python -m unittest discover -s scripts -p "test_*.py"` when changing the Py
 
 ## Performance Work
 
-- Use the active feature specification for acceptance thresholds. The jq optimization design is in [specs/002-optimize-jq-performance/](specs/002-optimize-jq-performance/). Its benchmark commands and performance workflow are planned interfaces until implemented.
+- Use the active feature specification for acceptance thresholds. `python scripts/jq_benchmark.py --help` lists the implemented `calibrate`, `freeze`, `collect`, and `summarize` commands. Follow the [jq performance quickstart](specs/002-optimize-jq-performance/quickstart.md) for inputs, reports, and local commands.
+- Use `.github/workflows/jq-performance.yml` for cross-host calibration and `.github/workflows/jq-rolling.yml` for exploratory Linux comparisons. Use paired batches with a frozen manifest and compatibility evidence to evaluate acceptance.
 - Record an immutable pre-change runtime revision, calibrate representative workloads, and freeze their inputs and limits before runtime optimization. Profile release builds to select changes and keep diagnostic instrumentation outside acceptance timings.
 - Compare host-native x86_64 jq, baseline Recarve, and candidate Recarve on the same host with the same jq release and equivalent inputs, environment, and output handling. Use isolated locked release builds with recorded toolchain and executable identities.
 - Preserve instruction limits, guest-memory checks, allocation bounds, and observable I/O behavior during optimization. Measure startup separately from processing throughput and verify stdout, stderr, and exit status before accepting timing results.
@@ -36,7 +38,7 @@ Run `python -m unittest discover -s scripts -p "test_*.py"` when changing the Py
 
 ## Feature Planning
 
-Use `.specify/feature.json` and the Spec Kit prerequisite scripts to locate the active feature; its directory can differ from the current Git branch. Keep `spec.md`, `plan.md`, `tasks.md`, and contracts consistent when changing requirements or interfaces. Treat unfilled constitution placeholders as template content.
+Use `.specify/feature.json` and the Spec Kit prerequisite scripts to locate the active feature independently of the current Git branch. Keep `spec.md`, `plan.md`, `tasks.md`, and contracts consistent when changing requirements or interfaces. Treat unfilled constitution placeholders as template content.
 
 ## Commits and Pull Requests
 
