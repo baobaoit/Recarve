@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Select calibration, a diagnostic, or frozen acceptance
+        description: Select calibration, a diagnostic, two-revision replay, or frozen acceptance
         type: choice
         options:
           - calibration
           - filter-probe
           - unicorn-count
           - native-screen
+          - compatibility-replay
           - acceptance
         default: calibration
       baseline_ref:
@@ -19,7 +20,7 @@ on:
         default: 0daeb898a38c337f36b4de09dc3bedb427ad3c4b
         type: string
       candidate_ref:
-        description: Full candidate commit SHA for acceptance
+        description: Full candidate commit SHA for acceptance or compatibility replay
         type: string
       manifest_id:
         description: Canonical frozen manifest SHA-256 for acceptance
@@ -48,7 +49,7 @@ jobs:
 
   calibrate:
     name: Calibrate - ${{ matrix.host }}
-    if: inputs.mode != 'acceptance' && inputs.mode != 'native-screen'
+    if: inputs.mode != 'acceptance' && inputs.mode != 'native-screen' && inputs.mode != 'compatibility-replay'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:
@@ -348,6 +349,52 @@ jobs:
         with:
           python-version: '3.12'
       - run: python scripts/jq_acceptance_ci.py --preflight
+
+  replay-preflight:
+    if: inputs.mode == 'compatibility-replay'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      BASELINE_SHA: ${{ inputs.baseline_ref }}
+      CANDIDATE_SHA: ${{ inputs.candidate_ref }}
+    steps:
+      - name: Validate pinned runtime revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BASELINE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'baseline_ref must be a full lowercase commit SHA' >&2; exit 1; }
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'candidate_ref must be a full lowercase commit SHA' >&2; exit 1; }
+          test "$BASELINE_SHA" != "$CANDIDATE_SHA"
+
+  replay-baseline-compatibility:
+    needs: replay-preflight
+    if: inputs.mode == 'compatibility-replay'
+    uses: ./.github/workflows/jq-compatibility.yml
+    with:
+      runtime_ref: ${{ inputs.baseline_ref }}
+      evaluate_in_caller: true
+
+  replay-candidate-compatibility:
+    needs: replay-preflight
+    if: inputs.mode == 'compatibility-replay'
+    uses: ./.github/workflows/jq-compatibility.yml
+    with:
+      runtime_ref: ${{ inputs.candidate_ref }}
+      evaluate_in_caller: true
+
+  replay-baseline-reference:
+    needs: replay-preflight
+    if: inputs.mode == 'compatibility-replay'
+    uses: ./.github/workflows/arm64-reference.yml
+    with:
+      runtime_ref: ${{ inputs.baseline_ref }}
+
+  replay-candidate-reference:
+    needs: replay-preflight
+    if: inputs.mode == 'compatibility-replay'
+    uses: ./.github/workflows/arm64-reference.yml
+    with:
+      runtime_ref: ${{ inputs.candidate_ref }}
 
   acceptance-batches:
     needs: acceptance-preflight
