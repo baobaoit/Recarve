@@ -1,0 +1,404 @@
+name: jq acceptance batches
+
+on:
+  workflow_call:
+    inputs:
+      baseline_ref:
+        description: Full source SHA of the immutable pre-optimization runtime
+        required: true
+        type: string
+      candidate_ref:
+        description: Full source SHA of the candidate runtime
+        required: true
+        type: string
+      manifest_id:
+        description: Expected frozen workload manifest SHA-256 identity
+        required: true
+        type: string
+      manifest_path:
+        description: Path to the committed frozen workload manifest
+        required: false
+        default: benchmarks/jq/manifest.json
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build pair - ${{ matrix.host }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: linux-x86_64
+            runner: ubuntu-24.04
+          - host: windows-x86_64
+            runner: windows-2025
+          - host: intel-macos-x86_64
+            runner: macos-15-intel
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - name: Validate immutable source identifiers
+        shell: bash
+        env:
+          BASELINE_SHA: ${{ inputs.baseline_ref }}
+          CANDIDATE_SHA: ${{ inputs.candidate_ref }}
+          MANIFEST_ID: ${{ inputs.manifest_id }}
+        run: |
+          set -euo pipefail
+          [[ "$BASELINE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'baseline_ref must be a full lowercase commit SHA' >&2; exit 1; }
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo 'candidate_ref must be a full lowercase commit SHA' >&2; exit 1; }
+          [[ "$MANIFEST_ID" =~ ^[0-9a-f]{64}$ ]] || { echo 'manifest_id must be a lowercase SHA-256 digest' >&2; exit 1; }
+      - name: Check out candidate tooling and runtime
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Check out immutable candidate runtime independently
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate_ref }}
+          path: candidate-source
+          persist-credentials: false
+      - name: Verify candidate checkout and frozen manifest
+        shell: bash
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate_ref }}
+          MANIFEST_ID: ${{ inputs.manifest_id }}
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate-source rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git fetch --no-tags origin "$CANDIDATE_SHA"
+          python - <<'PY'
+          import hashlib,json,os,pathlib,sys
+          sys.path.insert(0,str(pathlib.Path('scripts').resolve()))
+          import jq_benchmark
+          path=pathlib.Path(os.environ['MANIFEST_PATH'])
+          manifest=json.loads(path.read_text(encoding='utf-8'))
+          errors=jq_benchmark.validate_manifest(manifest,require_frozen=True)
+          if errors: raise SystemExit('; '.join(errors))
+          if manifest['manifest_id'] != os.environ['MANIFEST_ID']:
+              raise SystemExit('frozen manifest_id differs from workflow input')
+          if len(manifest['workload_cases']) != 15:
+              raise SystemExit('frozen manifest must contain exactly 15 fixed workload cases')
+          print(f"verified frozen manifest {manifest['manifest_id']}")
+          PY
+      - name: Check out immutable baseline independently
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.baseline_ref }}
+          path: immutable-baseline
+          persist-credentials: false
+      - name: Verify source revisions and x86_64 architecture
+        shell: bash
+        env:
+          BASELINE_SHA: ${{ inputs.baseline_ref }}
+          CANDIDATE_SHA: ${{ inputs.candidate_ref }}
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+        run: |
+          set -euo pipefail
+          test "$(git -C immutable-baseline rev-parse HEAD)" = "$BASELINE_SHA"
+          test "$(git -C candidate-source rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test "$RUNNER_ARCH" = X64
+          python - <<'PY'
+          import hashlib,json,os,pathlib
+          manifest=json.loads(pathlib.Path(os.environ['MANIFEST_PATH']).read_text(encoding='utf-8'))
+          runtime=manifest['baseline_runtime']
+          if runtime['revision'] != os.environ['BASELINE_SHA']:
+              raise SystemExit('baseline_ref differs from frozen manifest baseline revision')
+          actual=hashlib.sha256(pathlib.Path('immutable-baseline/Cargo.lock').read_bytes()).hexdigest()
+          if runtime['lockfile_sha256'] != actual:
+              raise SystemExit('baseline checkout Cargo.lock differs from frozen manifest')
+          PY
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.90.0
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: jq-acceptance-cargo-${{ runner.os }}-${{ runner.arch }}-rust-1.90.0-${{ hashFiles('Cargo.lock', 'immutable-baseline/Cargo.lock') }}
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake libclang-dev
+      - name: Locate MSVC compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $install = & $vswhere -latest -products '*' -property installationPath
+          $compiler = Get-ChildItem (Join-Path $install 'VC\Tools\MSVC') -Recurse -Filter cl.exe |
+            Where-Object { $_.FullName -match 'Hostx64\\x64\\cl\.exe$' } |
+            Select-Object -First 1
+          if (-not $compiler) { throw 'x64 MSVC compiler not found' }
+          "RECARVE_MSVC_CL=$($compiler.FullName)" >> $env:GITHUB_ENV
+      - name: Locate Windows libclang
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
+          if (-not (Test-Path (Join-Path $llvm 'libclang.dll'))) { throw 'libclang.dll not found' }
+          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+      - name: Locate macOS libclang
+        if: runner.os == 'macOS'
+        shell: bash
+        run: echo "LIBCLANG_PATH=$(dirname "$(xcrun --find clang)")/../lib" >> "$GITHUB_ENV"
+      - name: Build immutable baseline
+        shell: bash
+        run: cargo build --manifest-path immutable-baseline/Cargo.toml --release --locked --target-dir target/baseline
+      - name: Build candidate
+        shell: bash
+        run: cargo build --manifest-path candidate-source/Cargo.toml --release --locked --target-dir target/candidate
+      - name: Record and verify build identities
+        shell: bash
+        env:
+          BASELINE_SHA: ${{ inputs.baseline_ref }}
+          CANDIDATE_SHA: ${{ inputs.candidate_ref }}
+          HOST_NAME: ${{ matrix.host }}
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+        run: |
+          python - <<'PY'
+          import hashlib,json,os,pathlib,platform,subprocess,sys
+          sys.path.insert(0,str(pathlib.Path('scripts').resolve()))
+          import jq_benchmark
+          def digest(path): return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+          def version(*args): return subprocess.check_output(args,text=True,stderr=subprocess.STDOUT).strip()
+          if os.name=='nt':
+              result=subprocess.run([os.environ['RECARVE_MSVC_CL']],capture_output=True,text=True,check=False)
+              cc=next((line.strip() for line in (result.stdout+result.stderr).splitlines() if 'Compiler Version' in line),'MSVC compiler version unavailable')
+          elif platform.system()=='Darwin':
+              clang=subprocess.check_output(['xcrun','--find','clang'],text=True).strip()
+              cc=version(clang,'--version').splitlines()[0]
+          else: cc=version('cc','--version').splitlines()[0]
+          rustc=version('rustc','--version','--verbose')
+          common={'rustc_version':rustc,'c_compiler_version':cc,
+                  'target_triple':next(line.split(': ',1)[1] for line in rustc.splitlines() if line.startswith('host: ')),
+                  'cargo_version':version('cargo','--version'),'build_command':['cargo','build','--release','--locked'],
+                  'host':os.environ['HOST_NAME'],'os_version':platform.platform(),
+                  'runner_image_version':os.environ.get('ImageVersion',os.environ.get('ImageOS'))}
+          builds=[('baseline',pathlib.Path('target/baseline/release/recarve.exe' if os.name=='nt' else 'target/baseline/release/recarve'),
+                   pathlib.Path('immutable-baseline'),os.environ['BASELINE_SHA']),
+                  ('candidate',pathlib.Path('target/candidate/release/recarve.exe' if os.name=='nt' else 'target/candidate/release/recarve'),
+                   pathlib.Path('candidate-source'),os.environ['CANDIDATE_SHA'])]
+          manifest=json.loads(pathlib.Path(os.environ['MANIFEST_PATH']).read_text(encoding='utf-8'))
+          out=pathlib.Path('build-artifacts'); out.mkdir()
+          for role,binary,source,sha in builds:
+              if not binary.is_file(): raise SystemExit(f'{role} executable missing: {binary}')
+              meta=dict(common,source_sha=sha,binary_filename=binary.name,binary_sha256=digest(binary),
+                        lockfile_sha256=digest(source/'Cargo.lock'))
+              meta['unicorn_source']=jq_benchmark.unicorn_source_identity(source,sha)
+              if role=='baseline':
+                  jq_benchmark.validate_baseline_identity(manifest,meta)
+                  if meta['lockfile_sha256'] != manifest['baseline_runtime']['lockfile_sha256']:
+                      raise SystemExit('baseline lockfile hash differs from frozen manifest')
+              else: jq_benchmark.validate_candidate_identity(pathlib.Path('.'),sha,meta)
+              destination=out/role; destination.mkdir()
+              copied=destination/binary.name; copied.write_bytes(binary.read_bytes())
+              if os.name!='nt': copied.chmod(copied.stat().st_mode|0o111)
+              (destination/'metadata.json').write_text(json.dumps(meta,indent=2)+'\n',encoding='utf-8')
+              if digest(copied)!=meta['binary_sha256']: raise SystemExit(f'{role} artifact hash mismatch')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jq-acceptance-build-${{ matrix.host }}-${{ github.run_attempt }}
+          path: build-artifacts/
+          if-no-files-found: error
+          retention-days: 30
+
+  collect:
+    name: Collect ${{ matrix.batch }} - ${{ matrix.host }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    if: ${{ !cancelled() }}
+    # Fixed batch budget includes runner setup, asset downloads and input generation.
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: linux-x86_64
+            runner: ubuntu-24.04
+            native_key: linux-native
+            batch: A
+          - host: windows-x86_64
+            runner: windows-2025
+            native_key: windows-native
+            batch: A
+          - host: intel-macos-x86_64
+            runner: macos-15-intel
+            native_key: intel-macos-native
+            batch: A
+          - host: linux-x86_64
+            runner: ubuntu-24.04
+            native_key: linux-native
+            batch: B
+          - host: windows-x86_64
+            runner: windows-2025
+            native_key: windows-native
+            batch: B
+          - host: intel-macos-x86_64
+            runner: macos-15-intel
+            native_key: intel-macos-native
+            batch: B
+    env:
+      RECARVE_RUNNER_LABEL: ${{ matrix.runner }}
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - name: Check out candidate tooling and manifest
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Check out immutable candidate runtime independently
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate_ref }}
+          path: candidate-source
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify candidate revision, manifest and fixed workloads
+        shell: bash
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate_ref }}
+          MANIFEST_ID: ${{ inputs.manifest_id }}
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate-source rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git fetch --no-tags origin "$CANDIDATE_SHA"
+          python - <<'PY'
+          import json,os,pathlib,sys
+          sys.path.insert(0,str(pathlib.Path('scripts').resolve()))
+          import jq_benchmark
+          manifest=json.loads(pathlib.Path(os.environ['MANIFEST_PATH']).read_text(encoding='utf-8'))
+          errors=jq_benchmark.validate_manifest(manifest,require_frozen=True)
+          if errors: raise SystemExit('; '.join(errors))
+          if manifest['manifest_id'] != os.environ['MANIFEST_ID']: raise SystemExit('manifest_id mismatch')
+          if len(manifest['workload_cases']) != 15: raise SystemExit('expected exactly 15 fixed workload cases')
+          PY
+      - name: Download exact per-host baseline and candidate builds
+        uses: actions/download-artifact@v4
+        with:
+          name: jq-acceptance-build-${{ matrix.host }}-${{ github.run_attempt }}
+          path: build-artifacts
+      - name: Restore executable permissions after artifact transfer
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" != Windows ]; then
+            chmod u+x build-artifacts/baseline/* build-artifacts/candidate/*
+          fi
+      - name: Verify transferred binary metadata and revisions
+        shell: bash
+        env:
+          BASELINE_SHA: ${{ inputs.baseline_ref }}
+          CANDIDATE_SHA: ${{ inputs.candidate_ref }}
+          HOST_NAME: ${{ matrix.host }}
+        run: |
+          python - <<'PY'
+          import hashlib,json,os,pathlib
+          expected={'baseline':os.environ['BASELINE_SHA'],'candidate':os.environ['CANDIDATE_SHA']}
+          for role,sha in expected.items():
+              directory=pathlib.Path('build-artifacts')/role
+              metadata=json.loads((directory/'metadata.json').read_text(encoding='utf-8'))
+              binary=directory/metadata['binary_filename']
+              actual=hashlib.sha256(binary.read_bytes()).hexdigest()
+              if metadata['source_sha']!=sha: raise SystemExit(f'{role} source identity mismatch')
+              if metadata['host']!=os.environ['HOST_NAME']: raise SystemExit(f'{role} host metadata mismatch')
+              if metadata['binary_sha256']!=actual: raise SystemExit(f'{role} executable SHA-256 mismatch')
+          PY
+      - name: Verify x86_64 runner and install Linux runtime tools
+        shell: bash
+        run: |
+          test "$RUNNER_ARCH" = X64
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y libclang-dev; fi
+      - name: Download pinned jq executables and generate inputs
+        shell: bash
+        env:
+          NATIVE_KEY: ${{ matrix.native_key }}
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+        run: |
+          python - <<'PY'
+          import hashlib,json,os,pathlib,urllib.request
+          manifest=json.loads(pathlib.Path(os.environ['MANIFEST_PATH']).read_text(encoding='utf-8'))
+          records=manifest['asset_records']; output=pathlib.Path('target/jq-benchmark/assets'); output.mkdir(parents=True,exist_ok=True)
+          for key in ('guest',os.environ['NATIVE_KEY']):
+              record=records[key]
+              url=f"https://github.com/jqlang/jq/releases/download/jq-{manifest['jq_version']}/{record['filename']}"
+              dest=output/record['filename']; urllib.request.urlretrieve(url,dest)
+              actual=hashlib.sha256(dest.read_bytes()).hexdigest()
+              if actual!=record['sha256']: raise SystemExit(f'{key} asset SHA-256 mismatch: {actual}')
+              if os.name!='nt': dest.chmod(dest.stat().st_mode|0o111)
+          PY
+          python benchmarks/jq/generate_inputs.py --manifest "$MANIFEST_PATH" --output target/jq-benchmark/inputs
+      - name: Collect paired acceptance batch
+        id: collect
+        shell: bash
+        env:
+          BASELINE_SHA: ${{ inputs.baseline_ref }}
+          CANDIDATE_SHA: ${{ inputs.candidate_ref }}
+          NATIVE_KEY: ${{ matrix.native_key }}
+          BATCH: ${{ matrix.batch }}
+          HOST_KEY: ${{ matrix.host }}
+          MANIFEST_PATH: ${{ inputs.manifest_path }}
+        run: |
+          set +e
+          native_path="target/jq-benchmark/assets/$(python -c 'import json,os;print(json.load(open(os.environ["MANIFEST_PATH"]))["asset_records"][os.environ["NATIVE_KEY"]]["filename"])')"
+          guest_path="target/jq-benchmark/assets/$(python -c 'import json,os;print(json.load(open(os.environ["MANIFEST_PATH"]))["asset_records"]["guest"]["filename"])')"
+          candidate_path="build-artifacts/candidate/$(python -c 'import json;print(json.load(open("build-artifacts/candidate/metadata.json"))["binary_filename"])')"
+          baseline_path="build-artifacts/baseline/$(python -c 'import json;print(json.load(open("build-artifacts/baseline/metadata.json"))["binary_filename"])')"
+          python scripts/jq_benchmark.py collect \
+            --manifest "$MANIFEST_PATH" --inputs target/jq-benchmark/inputs \
+            --native "$native_path" --baseline "$baseline_path" --candidate "$candidate_path" \
+            --candidate-ref "$CANDIDATE_SHA" --guest "$guest_path" --batch "$BATCH" \
+            --report "target/jq-benchmark/acceptance/$HOST_KEY/batch-$BATCH-attempt-$GITHUB_RUN_ATTEMPT"
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          exit "$code"
+      - name: Write collection job summary
+        if: always()
+        shell: bash
+        env:
+          HOST_KEY: ${{ matrix.host }}
+          BATCH: ${{ matrix.batch }}
+          COLLECT_STATE: ${{ steps.collect.outcome }}
+          COLLECT_CODE: ${{ steps.collect.outputs.exit_code }}
+        run: |
+          python - <<'PY'
+          import os,pathlib,json
+          root=pathlib.Path('target/jq-benchmark/acceptance')/os.environ['HOST_KEY']/f"batch-{os.environ['BATCH']}-attempt-{os.environ['GITHUB_RUN_ATTEMPT']}"
+          summary=pathlib.Path(os.environ['GITHUB_STEP_SUMMARY'])
+          with summary.open('a',encoding='utf-8') as stream:
+              stream.write(f"## Acceptance collection: {os.environ['HOST_KEY']} batch {os.environ['BATCH']}\n\n")
+              stream.write(f"- State: **{os.environ.get('COLLECT_STATE','not run')}** (exit {os.environ.get('COLLECT_CODE','unknown')})\n")
+              result=root/'results.json'
+              if result.is_file():
+                  data=json.loads(result.read_text(encoding='utf-8'))
+                  stream.write(f"- Collection status: `{data.get('collection_status','unknown')}`\n")
+                  stream.write(f"- Samples retained: {len(data.get('samples',[]))}\n")
+              else: stream.write('- No report was produced; inspect setup and collection logs.\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jq-acceptance-${{ matrix.host }}-batch-${{ matrix.batch }}-${{ inputs.baseline_ref }}-${{ inputs.candidate_ref }}-attempt-${{ github.run_attempt }}
+          path: |
+            target/jq-benchmark/acceptance/${{ matrix.host }}/batch-${{ matrix.batch }}-attempt-${{ github.run_attempt }}/
+          if-no-files-found: warn
+          retention-days: 30

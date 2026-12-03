@@ -4,22 +4,37 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Run full calibration or the standalone large filter diagnostic
+        description: Select calibration, a diagnostic, or frozen acceptance
         type: choice
         options:
           - calibration
           - filter-probe
+          - unicorn-count
+          - acceptance
         default: calibration
       baseline_ref:
         description: Full source SHA of the pre-optimization runtime
         required: false
         default: 0daeb898a38c337f36b4de09dc3bedb427ad3c4b
         type: string
+      candidate_ref:
+        description: Full candidate commit SHA for acceptance
+        type: string
+      manifest_id:
+        description: Canonical frozen manifest SHA-256 for acceptance
+        type: string
   workflow_call:
     inputs:
+      mode:
+        type: string
+        default: calibration
       baseline_ref:
         description: Full source SHA of the pre-optimization runtime
         required: true
+        type: string
+      candidate_ref:
+        type: string
+      manifest_id:
         type: string
 
 permissions:
@@ -28,6 +43,7 @@ permissions:
 jobs:
   calibrate:
     name: Calibrate - ${{ matrix.host }}
+    if: inputs.mode != 'acceptance'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:
@@ -52,6 +68,7 @@ jobs:
       GIT_CONFIG_VALUE_0: 'false'
     steps:
       - name: Resolve and validate pinned baseline SHA
+        if: env.PERFORMANCE_MODE != 'unicorn-count'
         id: revision
         shell: bash
         env:
@@ -68,6 +85,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Check out immutable baseline independently
+        if: env.PERFORMANCE_MODE != 'unicorn-count'
         uses: actions/checkout@v4
         with:
           ref: ${{ steps.revision.outputs.sha }}
@@ -77,6 +95,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Verify benchmark tooling
+        if: env.PERFORMANCE_MODE != 'unicorn-count'
         run: python -m unittest discover -s scripts -p "test_*.py" -v
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -86,14 +105,16 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: jq-cargo-${{ runner.os }}-${{ runner.arch }}-rust-1.90.0-${{ hashFiles('immutable-baseline/Cargo.lock') }}
+          key: jq-cargo-${{ runner.os }}-${{ runner.arch }}-rust-1.90.0-${{ hashFiles('Cargo.lock', 'immutable-baseline/Cargo.lock') }}
       - name: Verify source revisions and host architecture
         shell: bash
         env:
           EXPECTED_SHA: ${{ steps.revision.outputs.sha }}
         run: |
-          test "$(git -C immutable-baseline rev-parse HEAD)" = "$EXPECTED_SHA"
           test "$RUNNER_ARCH" = X64
+          if [ "$PERFORMANCE_MODE" != unicorn-count ]; then
+            test "$(git -C immutable-baseline rev-parse HEAD)" = "$EXPECTED_SHA"
+          fi
       - name: Install Linux build tools
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y build-essential cmake libclang-dev
@@ -120,8 +141,10 @@ jobs:
         shell: bash
         run: echo "LIBCLANG_PATH=$(dirname "$(xcrun --find clang)")/../lib" >> "$GITHUB_ENV"
       - name: Build release baseline from immutable checkout
+        if: env.PERFORMANCE_MODE != 'unicorn-count'
         run: cargo build --manifest-path immutable-baseline/Cargo.toml --release --locked --target-dir target/baseline
       - name: Record baseline binary and build metadata
+        if: env.PERFORMANCE_MODE != 'unicorn-count'
         shell: bash
         env:
           BASELINE_SHA: ${{ steps.revision.outputs.sha }}
@@ -153,6 +176,7 @@ jobs:
           if os.name!='nt': destination.chmod(destination.stat().st_mode|0o111)
           PY
       - name: Verify pinned jq release downloads and prepare fixtures
+        if: env.PERFORMANCE_MODE != 'unicorn-count'
         shell: bash
         env:
           NATIVE_KEY: ${{ matrix.native_key }}
@@ -239,6 +263,39 @@ jobs:
             target/jq-benchmark/inputs/
             baseline/
           if-no-files-found: warn
+      - name: Check vendored Unicorn instruction counting
+        if: env.PERFORMANCE_MODE == 'unicorn-count'
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p target/jq-benchmark/unicorn-count
+          python - <<'PY'
+          import json, pathlib, subprocess, sys
+          sys.path.insert(0, 'scripts')
+          import jq_benchmark as benchmark
+          root = pathlib.Path.cwd()
+          revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+          source = benchmark.unicorn_source_identity(root, revision)
+          metadata = {
+              'host': benchmark.host_identity(),
+              'source_sha': revision,
+              'lockfile_sha256': benchmark._sha(root / 'Cargo.lock'),
+              'unicorn_source': source,
+              'rustc_version': subprocess.check_output(['rustc', '-vV'], text=True).strip(),
+              'command': ['cargo', 'test', '--release', '--locked', '--test', 'unicorn_instruction_count'],
+          }
+          benchmark.validate_candidate_identity(root, revision, metadata)
+          (root / 'target/jq-benchmark/unicorn-count/metadata.json').write_text(
+              json.dumps(metadata, indent=2) + '\n', encoding='utf-8')
+          PY
+          cargo test --release --locked --test unicorn_instruction_count 2>&1 |
+            tee target/jq-benchmark/unicorn-count/test.log
+      - uses: actions/upload-artifact@v4
+        if: always() && env.PERFORMANCE_MODE == 'unicorn-count'
+        with:
+          name: jq-unicorn-count-${{ matrix.host }}-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: target/jq-benchmark/unicorn-count/
+          if-no-files-found: warn
       - name: Measure the large filter with the pinned baseline
         if: env.PERFORMANCE_MODE == 'filter-probe'
         id: filter_probe
@@ -268,4 +325,108 @@ jobs:
           path: |
             target/jq-benchmark/filter-probe/
             baseline/metadata.json
+          if-no-files-found: warn
+
+  acceptance-preflight:
+    if: inputs.mode == 'acceptance'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      BASELINE_SHA: ${{ inputs.baseline_ref }}
+      CANDIDATE_SHA: ${{ inputs.candidate_ref }}
+      MANIFEST_ID: ${{ inputs.manifest_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/jq_acceptance_ci.py --preflight
+
+  acceptance-batches:
+    needs: acceptance-preflight
+    if: inputs.mode == 'acceptance'
+    uses: ./.github/workflows/jq-acceptance-batches.yml
+    with:
+      baseline_ref: ${{ inputs.baseline_ref }}
+      candidate_ref: ${{ inputs.candidate_ref }}
+      manifest_id: ${{ inputs.manifest_id }}
+
+  baseline-compatibility:
+    needs: acceptance-preflight
+    if: inputs.mode == 'acceptance'
+    uses: ./.github/workflows/jq-compatibility.yml
+    with:
+      runtime_ref: ${{ inputs.baseline_ref }}
+      evaluate_in_caller: true
+
+  candidate-compatibility:
+    needs: acceptance-preflight
+    if: inputs.mode == 'acceptance'
+    uses: ./.github/workflows/jq-compatibility.yml
+    with:
+      runtime_ref: ${{ inputs.candidate_ref }}
+      evaluate_in_caller: true
+
+  baseline-reference:
+    needs: acceptance-preflight
+    if: inputs.mode == 'acceptance'
+    uses: ./.github/workflows/arm64-reference.yml
+    with:
+      runtime_ref: ${{ inputs.baseline_ref }}
+
+  candidate-reference:
+    needs: acceptance-preflight
+    if: inputs.mode == 'acceptance'
+    uses: ./.github/workflows/arm64-reference.yml
+    with:
+      runtime_ref: ${{ inputs.candidate_ref }}
+
+  acceptance-summary:
+    name: Evaluate acceptance evidence
+    if: always() && inputs.mode == 'acceptance'
+    needs: [acceptance-batches, baseline-compatibility, candidate-compatibility, baseline-reference, candidate-reference]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BASELINE_SHA: ${{ inputs.baseline_ref }}
+      CANDIDATE_SHA: ${{ inputs.candidate_ref }}
+      MANIFEST_ID: ${{ inputs.manifest_id }}
+      BASELINE_COMPATIBILITY: ${{ needs.baseline-compatibility.result }}
+      CANDIDATE_COMPATIBILITY: ${{ needs.candidate-compatibility.result }}
+      BASELINE_REPLAY: ${{ needs.baseline-reference.result }}
+      CANDIDATE_REPLAY: ${{ needs.candidate-reference.result }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        id: batches
+        with:
+          pattern: jq-acceptance-*-batch-*-attempt-${{ github.run_attempt }}
+          path: target/jq-benchmark/acceptance-artifacts
+      - uses: actions/download-artifact@v4
+        if: always()
+        id: compatibility
+        with:
+          pattern: jq-*-attempt${{ github.run_attempt }}-*
+          path: target/jq-benchmark/acceptance-artifacts
+      - name: Evaluate current attempt
+        if: always()
+        env:
+          BATCH_DOWNLOAD: ${{ steps.batches.outcome }}
+          COMPATIBILITY_DOWNLOAD: ${{ steps.compatibility.outcome }}
+        run: python scripts/jq_acceptance_ci.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jq-acceptance-summary-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: |
+            target/jq-benchmark/comparison/
+            target/jq-benchmark/compatibility-index.json
+            target/jq-benchmark/apple-silicon-references/
           if-no-files-found: warn

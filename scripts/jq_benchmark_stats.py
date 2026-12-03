@@ -147,6 +147,7 @@ def validate_batch_pair(
         if diagnostic["status"] == "inconclusive":
             incomplete.extend(f"batch {batch_name}: {case}" for case in diagnostic["incomplete_cases"])
 
+    comparable = not errors and all(batch["status"] == "passed" for batch in diagnostics.values())
     stability: dict[str, Any] = {}
     for case in manifest.get("workload_cases", []):
         if not isinstance(case, dict) or not isinstance(case.get("case_id"), str):
@@ -156,16 +157,17 @@ def validate_batch_pair(
         for role in ROLES:
             median_a = diagnostics["A"]["cases"].get(case_id, {}).get("roles", {}).get(role, {}).get("median_ns")
             median_b = diagnostics["B"]["cases"].get(case_id, {}).get("roles", {}).get(role, {}).get("median_ns")
-            drift = max(median_a, median_b) / min(median_a, median_b) - 1 if (
-                isinstance(median_a, (int, float)) and not isinstance(median_a, bool) and median_a > 0
+            drift = Fraction(max(median_a, median_b)) / Fraction(min(median_a, median_b)) - 1 if (
+                comparable and isinstance(median_a, (int, float)) and not isinstance(median_a, bool) and median_a > 0
                 and isinstance(median_b, (int, float)) and not isinstance(median_b, bool) and median_b > 0
             ) else None
             if drift is None:
                 incomplete.append(f"stability missing valid medians: {case_id}/{role}")
-            elif Fraction(max(median_a, median_b)) * 10 > Fraction(min(median_a, median_b)) * 11:
-                incomplete.append(f"batch drift exceeds 10%: {case_id}/{role} ({drift:.12g})")
+            elif drift > Fraction(1, 10):
+                incomplete.append(f"batch drift exceeds 10%: {case_id}/{role} ({float(drift):.12g})")
             case_stability[role] = {"median_a_ns": median_a, "median_b_ns": median_b,
-                                    "drift": drift, "status": "passed" if drift is not None and drift <= 0.10
+                                    "drift": float(drift) if drift is not None else None,
+                                    "status": "passed" if drift is not None and drift <= Fraction(1, 10)
                                     else "inconclusive"}
         stability[case_id] = case_stability
 
@@ -332,7 +334,10 @@ def validate_measurement_batch(
     seen_ids: set[str] = set()
     seen_keys: set[tuple[str, str, int, str]] = set()
     round_roles: dict[tuple[str, str, int], set[str]] = defaultdict(set)
-    case_set = set(expected_cases)
+    case_by_id = {case["case_id"]: case for case in cases
+                  if isinstance(case, dict) and isinstance(case.get("case_id"), str)}
+    expected_metric = ("peak_committed_process_bytes" if host.get("platform") == "Windows"
+                       else "peak_resident_bytes")
     batch_id = report.get("batch_id")
     for index, sample in enumerate(samples):
         prefix = f"samples[{index}]"
@@ -346,7 +351,7 @@ def validate_measurement_batch(
             error(f"duplicate sample_id: {sample_id}")
         seen_ids.add(sample_id) if isinstance(sample_id, str) else None
         case_id, role, phase = sample.get("case_id"), sample.get("role"), sample.get("phase")
-        if not isinstance(case_id, str) or case_id not in case_set:
+        if not isinstance(case_id, str) or case_id not in case_by_id:
             error(f"{prefix} references unknown case_id {case_id!r}")
             continue
         if role not in ROLES:
@@ -392,6 +397,18 @@ def validate_measurement_batch(
             error(f"{prefix}.exit_status must be an integer or null")
         if sample.get("correctness") not in ("passed", "failed"):
             error(f"{prefix}.correctness must be passed or failed")
+        case = case_by_id[case_id]
+        references = case.get("reference_hashes")
+        if sample.get("correctness") == "passed" and isinstance(references, dict):
+            if (execution_status != "completed" or exit_status != case.get("expected_exit_status")
+                    or any(not isinstance(references.get(field), str)
+                           or sample.get(field) != references[field]
+                           for field in ("stdout_sha256", "stderr_sha256"))):
+                error(f"{prefix} claims correctness without matching the frozen reference")
+        if phase == "measured" and case.get("size_class") == "large" and execution_status == "completed":
+            peak = sample.get("peak_memory_bytes")
+            if type(peak) is not int or peak <= 0 or sample.get("memory_metric") != expected_metric:
+                missing(f"{prefix} has no usable {expected_metric} measurement")
         if "error_details" not in sample:
             error(f"{prefix}.error_details is required")
 

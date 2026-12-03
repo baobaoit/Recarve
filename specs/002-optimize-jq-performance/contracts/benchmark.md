@@ -1,6 +1,6 @@
 # Contract: jq Performance Commands and Reports
 
-The runtime command is `recarve run <arm64-mach-o> [jq arguments...]`. Benchmark commands are repository maintenance tooling, invoked with Python 3.12 from the repository root. Arguments are passed directly as arrays to child processes. File paths containing spaces are supported. The final `summarize` evaluator and acceptance CI are planned interfaces.
+The runtime command is `recarve run <arm64-mach-o> [jq arguments...]`. Benchmark commands are repository maintenance tooling, invoked with Python 3.12 from the repository root. Arguments are passed directly as arrays to child processes. File paths containing spaces are supported. The `summarize` evaluator and acceptance CI use the frozen manifest.
 
 ## Build identity
 

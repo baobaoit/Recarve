@@ -1,6 +1,6 @@
 # Quickstart: Validate jq Performance Improvements
 
-Use this guide for baseline calibration and vendored-candidate diagnostics. The final `summarize` command and acceptance CI described below are pending. See [the command contract](contracts/benchmark.md) and [data model](data-model.md).
+Use this guide for baseline calibration and vendored-candidate diagnostics. Use the frozen manifest to run acceptance and evaluate its artifacts. See [the command contract](contracts/benchmark.md) and [data model](data-model.md).
 
 ## Prerequisites
 
@@ -87,7 +87,13 @@ cargo test --locked
 python -m unittest discover -s scripts -p "test_*.py"
 ```
 
-Once the portable instruction-count regression in T022 is available, run `cargo test --release --locked --test unicorn_instruction_count` on Linux, Windows and Intel macOS. Expect the same exact instruction limits, register values and PC, hook hits and stop behavior as the existing C probe. Retain the test logs with the build identities.
+Run `cargo test --release --locked --test unicorn_instruction_count` locally or dispatch the three-host check from the revision that contains it.
+
+```bash
+gh workflow run jq-performance.yml --ref WORKFLOW_REF -f mode=unicorn-count
+```
+
+Inspect each `jq-unicorn-count-*` artifact for the test log, source and lockfile identity, runner metadata, and vendored Unicorn tree. Expect exact instruction limits, register values and PC, hook hits, and immediate stop before the instruction executes. These probes run outside performance samples.
 
 Run the ARM64 reference and jq compatibility workflows for the exact baseline and candidate revisions. Review nested `qsort`, `atexit` order and termination in the ARM64 replay. Retain reports on every target host and check that each previously passing suite group and independent case still passes.
 
@@ -101,4 +107,14 @@ python scripts/jq_benchmark.py summarize --manifest benchmarks/jq/manifest.json 
 
 Expected result is a complete JSON report and readable summary. Each host in both batches must reach >=2x geometric mean processing speedup, keep each case at or below 1.10 times pre-change elapsed time, keep large-case peak memory within 20%, preserve correctness, and show <=10% median batch drift for every role/case. Report native slowdown and startup added milliseconds separately. Missing, failed or inconclusive evidence exits nonzero.
 
-Once the acceptance workflow is available, dispatch it with the frozen manifest identity and the full baseline and candidate revision SHAs. Inspect `comparison.json`, `summary.md`, the raw correctness captures and the build metadata. For unstable results, rerun both batches on the affected host and retain the previous reports.
+Compare peak memory within each host using the same metric kind. Linux uses `wait4` peak RSS converted from KiB to bytes. Intel macOS reports peak RSS in bytes directly. Windows uses peak process committed bytes from the Job Object. Keep the initial, warm-up, and measured records and their raw output captures from every attempt. Never retry individual samples or mix a favorable batch from one attempt with a batch from another.
+
+Dispatch acceptance from a workflow revision that contains the frozen manifest. Use the full baseline and candidate commit SHAs and the canonical `manifest_id` from that file.
+
+```bash
+gh workflow run jq-performance.yml --ref WORKFLOW_REF -f mode=acceptance -f baseline_ref=BASELINE_SHA -f candidate_ref=CANDIDATE_SHA -f manifest_id=MANIFEST_ID
+```
+
+Download the summary and current attempt's batch and compatibility artifacts. Inspect `comparison.json`, `summary.md`, the raw correctness captures and the per-host build metadata. For an unstable result, start another full acceptance run or rerun all jobs, and retain the previous reports. The 360-minute batch budget includes setup, fixture preparation and artifact upload. Check the projected calibration costs before dispatching.
+
+The workflow indexes portable benchmark references from verified host-native captures that match the frozen manifest. For any declared Apple Silicon case, include its pinned raw `.stdout`, `.stderr` and `.exit` captures in `benchmarks/jq/references/`, named by case ID. The compatibility index records the jq release report pairs and their common Apple Silicon reference separately from these benchmark captures.

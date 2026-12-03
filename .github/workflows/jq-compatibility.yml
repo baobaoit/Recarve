@@ -2,6 +2,15 @@ name: jq 1.8.1 compatibility matrix
 
 on:
   workflow_call:
+    inputs:
+      runtime_ref:
+        description: Full 40-character Recarve commit SHA to test
+        required: false
+        type: string
+      evaluate_in_caller:
+        description: Let the acceptance evaluator classify per-case regressions
+        default: false
+        type: boolean
   workflow_dispatch:
 
 permissions:
@@ -12,10 +21,44 @@ env:
   JQ_SOURCE_COMMIT: 4467af7068b1bcd7f882defff6e7ea674c5357f4
 
 jobs:
+  runtime:
+    name: Resolve immutable runtime revision
+    runs-on: ubuntu-24.04
+    outputs:
+      ref: ${{ steps.resolve.outputs.ref }}
+      artifact_suffix: ${{ steps.resolve.outputs.artifact_suffix }}
+    steps:
+      - name: Validate runtime revision
+        id: resolve
+        shell: bash
+        env:
+          RUNTIME_REF_INPUT: ${{ inputs.runtime_ref }}
+          DEFAULT_REF: ${{ github.sha }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          ref="$RUNTIME_REF_INPUT"
+          supplied=0
+          if [ -n "$ref" ]; then
+            supplied=1
+          else
+            ref="$DEFAULT_REF"
+          fi
+          if [[ ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'runtime_ref must be a full lowercase 40-character commit SHA' >&2
+            exit 1
+          fi
+          suffix="attempt${RUN_ATTEMPT}"
+          if [ "$supplied" -eq 1 ]; then
+            suffix="${suffix}-${ref}"
+          fi
+          printf 'ref=%s\nartifact_suffix=%s\n' "$ref" "$suffix" >> "$GITHUB_OUTPUT"
+
   native:
     name: Native jq · macOS ARM64
     runs-on: macos-15
     timeout-minutes: 40
+    needs: runtime
     steps:
       - uses: actions/checkout@v4
         id: checkout
@@ -47,12 +90,38 @@ jobs:
       - name: Run jq release suites natively
         id: collect
         run: python scripts/jq_compat.py collect --source jq-source --binary jq-release/jq-macos-arm64 --report native-report
+      - name: Write immutable report metadata
+        if: always()
+        env:
+          RUNTIME_REF: ${{ needs.runtime.outputs.ref }}
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path("native-report")
+          digest = hashlib.sha256()
+          files = sorted((path for path in root.rglob("*") if path.is_file()),
+                         key=lambda path: path.relative_to(root).as_posix())
+          for path in files:
+              digest.update(path.relative_to(root).as_posix().encode())
+              digest.update(b"\0")
+              digest.update(path.read_bytes())
+          root.mkdir(parents=True, exist_ok=True)
+          (root / "runtime-metadata.json").write_text(json.dumps({
+              "schema_version": 1,
+              "runtime_ref": os.environ["RUNTIME_REF"],
+              "results_sha256": digest.hexdigest(),
+          }, indent=2) + "\n", encoding="utf-8")
+          PY
       - name: Upload baseline binary, logs and results
         id: upload
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: jq-macos-arm64-baseline
+          name: jq-macos-arm64-baseline-${{ needs.runtime.outputs.artifact_suffix }}
           path: |
             jq-release/
             native-report/
@@ -103,7 +172,7 @@ jobs:
 
   compare:
     name: Recarve · ${{ matrix.target }} x86_64
-    needs: native
+    needs: [runtime, native]
     if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
@@ -111,19 +180,25 @@ jobs:
         include:
           - target: Linux
             runner: ubuntu-24.04
-            binary: target/release/recarve
+            binary: runtime-source/target/release/recarve
           - target: Windows
             runner: windows-2025
-            binary: target/release/recarve.exe
+            binary: runtime-source/target/release/recarve.exe
           - target: macOS Intel
             runner: macos-15-intel
-            binary: target/release/recarve
+            binary: runtime-source/target/release/recarve
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         id: checkout
         with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        id: checkout_runtime
+        with:
+          ref: ${{ needs.runtime.outputs.ref }}
+          path: runtime-source
           persist-credentials: false
       - uses: actions/setup-python@v5
         id: python
@@ -143,7 +218,7 @@ jobs:
       - uses: actions/download-artifact@v4
         id: baseline
         with:
-          name: jq-macos-arm64-baseline
+          name: jq-macos-arm64-baseline-${{ needs.runtime.outputs.artifact_suffix }}
           path: baseline
       - name: Locate libclang on Mac Intel
         id: libclang_mac
@@ -163,18 +238,50 @@ jobs:
           }
       - name: Build Recarve
         id: build
+        working-directory: runtime-source
         run: cargo build --release --locked
       - name: Run the same release suites through Recarve
         id: collect
         env:
           RECARVE_INSTRUCTION_LIMIT: '200000000'
         run: python scripts/jq_compat.py collect --source jq-source --binary baseline/jq-release/jq-macos-arm64 --recarve ${{ matrix.binary }} --report target-report --long-suite-instruction-limit 3000000000
+      - name: Write immutable report metadata
+        if: always()
+        env:
+          RUNTIME_REF: ${{ needs.runtime.outputs.ref }}
+          RECARVE_BINARY: ${{ matrix.binary }}
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path("target-report")
+          digest = hashlib.sha256()
+          files = sorted((path for path in root.rglob("*") if path.is_file()),
+                         key=lambda path: path.relative_to(root).as_posix())
+          for path in files:
+              digest.update(path.relative_to(root).as_posix().encode())
+              digest.update(b"\0")
+              digest.update(path.read_bytes())
+          binary = Path(os.environ["RECARVE_BINARY"])
+          metadata = {
+              "schema_version": 1,
+              "runtime_ref": os.environ["RUNTIME_REF"],
+              "results_sha256": digest.hexdigest(),
+          }
+          if binary.is_file():
+              metadata["binary_sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
+          root.mkdir(parents=True, exist_ok=True)
+          (root / "runtime-metadata.json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+          PY
       - name: Upload target logs and results
         id: upload
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: jq-recarve-${{ matrix.runner }}-report
+          name: jq-recarve-${{ matrix.runner }}-report-${{ needs.runtime.outputs.artifact_suffix }}
           path: target-report/
           if-no-files-found: ignore
       - name: Publish comparison summary
@@ -185,6 +292,7 @@ jobs:
           BUILD_STATUS: ${{ steps.build.outcome }}
           COLLECT_STATUS: ${{ steps.collect.outcome }}
           CHECKOUT_STATUS: ${{ steps.checkout.outcome }}
+          RUNTIME_CHECKOUT_STATUS: ${{ steps.checkout_runtime.outcome }}
           PYTHON_STATUS: ${{ steps.python.outcome }}
           ARCHITECTURE_STATUS: ${{ steps.architecture.outcome }}
           SOURCE_STATUS: ${{ steps.source.outcome }}
@@ -192,6 +300,7 @@ jobs:
           LIBCLANG_MAC_STATUS: ${{ steps.libclang_mac.outcome }}
           LIBCLANG_WINDOWS_STATUS: ${{ steps.libclang_windows.outcome }}
           UPLOAD_STATUS: ${{ steps.upload.outcome }}
+          EVALUATE_IN_CALLER: ${{ inputs.evaluate_in_caller }}
         run: |
           set +e
           {
@@ -204,7 +313,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
           setup_failed=0
-          for outcome in "$CHECKOUT_STATUS" "$PYTHON_STATUS" "$ARCHITECTURE_STATUS" \
+          for outcome in "$CHECKOUT_STATUS" "$RUNTIME_CHECKOUT_STATUS" "$PYTHON_STATUS" "$ARCHITECTURE_STATUS" \
             "$SOURCE_STATUS" "$BASELINE_STATUS" "$BUILD_STATUS" "$COLLECT_STATUS" "$UPLOAD_STATUS"; do
             if [ "$outcome" != success ]; then
               setup_failed=1
@@ -229,5 +338,8 @@ jobs:
           fi
           if [ "$setup_failed" -ne 0 ]; then
             exit 1
+          fi
+          if [ "$EVALUATE_IN_CALLER" = true ]; then
+            exit 0
           fi
           exit "$summary_status"

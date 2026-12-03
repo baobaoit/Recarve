@@ -447,12 +447,13 @@ class CalibrationTests(unittest.TestCase):
 
 
 class CollectorTests(unittest.TestCase):
-    def _collect(self, root: Path, mismatch: str | None = None, interrupt_after: int | None = None):
+    def _collect(self, root: Path, mismatch: str | None = None, interrupt_after: int | None = None,
+                 case_id: str = "filter-small"):
         manifest = json.loads(DRAFT.read_text(encoding="utf-8"))
         manifest["manifest_id"] = "a" * 64
         generator = ROOT / "benchmarks" / "jq" / "generate_inputs.py"
         manifest["generator_sha256"] = hashlib.sha256(generator.read_bytes()).hexdigest()
-        case = next(item for item in manifest["workload_cases"] if item["case_id"] == "filter-small")
+        case = next(item for item in manifest["workload_cases"] if item["case_id"] == case_id)
         manifest["workload_cases"] = [case]
         expected_stdout, expected_stderr = b"portable jq output\n", b""
         case["reference_kind"] = "portable"
@@ -577,6 +578,29 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(len(baseline_calls), len(candidate_calls))
         self.assertTrue(all(call[1]["RECARVE_INSTRUCTION_LIMIT"] == limit for call in baseline_calls + candidate_calls))
         self.assertTrue(all(call[2] == manifest["workload_cases"][0]["timeout_seconds"] for call in calls))
+
+    def test_collect_preserves_short_startup_timings_and_records_cache_conditions(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            status, _, report, diagnostic, _ = self._collect(Path(temp), case_id="startup-version")
+        self.assertEqual(0, status, diagnostic)
+        samples = [sample for sample in report["samples"] if sample["case_id"] == "startup-version"]
+        self.assertEqual(42, len(samples))  # 1 initial + 3 warm-up + 10 measured, for 3 roles.
+        for phase, expected_count in (("initial", 3), ("warmup", 9), ("measured", 30)):
+            phase_samples = [sample for sample in samples if sample["phase"] == phase]
+            self.assertEqual(expected_count, len(phase_samples))
+            self.assertTrue(all(type(sample["duration_ns"]) is int and sample["duration_ns"] > 0
+                                for sample in phase_samples))
+        initial = next(sample for sample in samples if sample["phase"] == "initial")
+        warmup = next(sample for sample in samples if sample["phase"] == "warmup")
+        measured = next(sample for sample in samples if sample["phase"] == "measured")
+        self.assertIn(initial["duration_ns"], (100, 200, 300))
+        self.assertIn(warmup["duration_ns"], (400, 500, 600))
+        self.assertGreaterEqual(measured["duration_ns"], 1300)
+        self.assertEqual("fresh_process", initial["cache_conditions"]["process"])
+        self.assertEqual("uncontrolled_shared_os_cache", initial["cache_conditions"]["filesystem_cache"])
+        self.assertFalse(initial["cache_conditions"]["cache_flush"])
+        self.assertNotIn("may have warmed", initial["cache_conditions"]["description"])
+        self.assertIn("may have warmed", measured["cache_conditions"]["description"])
 
     def test_collect_retains_exact_stream_and_exit_failures(self) -> None:
         for mismatch in ("stdout", "stderr", "exit"):

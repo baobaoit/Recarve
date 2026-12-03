@@ -54,6 +54,8 @@ Fields: platform, architecture, runner_label, runner_image_version, CPU model, l
 
 Fields: sample_id, case_id, role, batch_id, phase (initial/warmup/measured), round_index, execution_order, started_at, duration_ns, exit_status, stdout/stderr artifact paths and hashes, correctness status, optional peak_memory_bytes, memory_metric, raw_memory_value and conversion rule, execution status and error details.
 
+New collector reports include `cache_conditions` for each sample. It records `process` as `fresh_process`, `filesystem_cache` as `uncontrolled_shared_os_cache`, `cache_flush` as false, and a human-readable `description`. Warm-up and measured descriptions note that prior processes may have warmed shared caches. Older reports may omit this field.
+
 States: pending -> running -> completed/timeout/launch_error/measurement_error/interrupted. A completed process can still fail correctness. No terminal failure can be reclassified as a valid timing sample. Partial records are atomically saved. Every measured sample must match the case reference. Large measured samples require a valid peak-memory value. Warm-ups and initial samples do not enter acceptance aggregates.
 
 ## MeasurementBatch

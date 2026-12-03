@@ -2,13 +2,52 @@ name: macOS ARM64 reference
 
 on:
   workflow_call:
+    inputs:
+      runtime_ref:
+        description: Full 40-character Recarve commit SHA to test
+        required: false
+        type: string
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  runtime:
+    name: Resolve immutable runtime revision
+    runs-on: ubuntu-24.04
+    outputs:
+      ref: ${{ steps.resolve.outputs.ref }}
+      artifact_suffix: ${{ steps.resolve.outputs.artifact_suffix }}
+    steps:
+      - name: Validate runtime revision
+        id: resolve
+        shell: bash
+        env:
+          RUNTIME_REF_INPUT: ${{ inputs.runtime_ref }}
+          DEFAULT_REF: ${{ github.sha }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          ref="$RUNTIME_REF_INPUT"
+          supplied=0
+          if [ -n "$ref" ]; then
+            supplied=1
+          else
+            ref="$DEFAULT_REF"
+          fi
+          if [[ ! "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'runtime_ref must be a full lowercase 40-character commit SHA' >&2
+            exit 1
+          fi
+          suffix="attempt${RUN_ATTEMPT}"
+          if [ "$supplied" -eq 1 ]; then
+            suffix="${suffix}-${ref}"
+          fi
+          printf 'ref=%s\nartifact_suffix=%s\n' "$ref" "$suffix" >> "$GITHUB_OUTPUT"
+
   reference:
+    needs: runtime
     runs-on: macos-15
     timeout-minutes: 10
     steps:
@@ -1260,12 +1299,40 @@ jobs:
           grep -q '_getuid' reference/diagnostic-unsupported-imports.txt
           reference/diagnostic-unsupported
 
+      - name: Write immutable reference metadata
+        id: step_26_write_immutable_reference_metadata
+        if: always()
+        env:
+          RUNTIME_REF: ${{ needs.runtime.outputs.ref }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path("reference")
+          digest = hashlib.sha256()
+          files = sorted((path for path in root.rglob("*") if path.is_file() and path.name != "runtime-metadata.json"),
+                         key=lambda path: path.relative_to(root).as_posix())
+          for path in files:
+              digest.update(path.relative_to(root).as_posix().encode())
+              digest.update(b"\0")
+              digest.update(path.read_bytes())
+          root.mkdir(parents=True, exist_ok=True)
+          (root / "runtime-metadata.json").write_text(json.dumps({
+              "schema_version": 1,
+              "runtime_ref": os.environ["RUNTIME_REF"],
+              "results_sha256": digest.hexdigest(),
+          }, indent=2) + "\n", encoding="utf-8")
+          PY
+
       - name: Upload reference results
         id: step_21_upload_reference_results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: macos-arm64-reference
+          name: macos-arm64-reference-${{ needs.runtime.outputs.artifact_suffix }}
           path: reference/
 
       - &write_summary
@@ -1340,7 +1407,7 @@ jobs:
           PY
 
   compare-x86:
-    needs: reference
+    needs: [runtime, reference]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -1348,12 +1415,13 @@ jobs:
         id: step_01_check_out_recarve
         uses: actions/checkout@v4
         with:
+          ref: ${{ needs.runtime.outputs.ref }}
           persist-credentials: false
       - name: Download native reference artifacts
         id: step_02_download_native_reference_artifacts
         uses: actions/download-artifact@v4
         with:
-          name: macos-arm64-reference
+          name: macos-arm64-reference-${{ needs.runtime.outputs.artifact_suffix }}
           path: reference
       - name: Compare Recarve with the native ARM64 result
         id: step_03_compare_recarve_with_the_native_arm64_result
@@ -1687,7 +1755,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: macos-arm64-reference-linux-replay
+          name: macos-arm64-reference-linux-replay-${{ needs.runtime.outputs.artifact_suffix }}
           path: |
             *-output.txt
             *-status.txt

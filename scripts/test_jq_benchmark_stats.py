@@ -108,6 +108,7 @@ class BenchmarkStatsTests(unittest.TestCase):
         result = validate_batch_pair(report_a, report_b, manifest)
         self.assertEqual("passed", result["status"], result)
         self.assertAlmostEqual(0.1, result["stability"]["filter-small"]["candidate"]["drift"])
+        self.assertEqual("passed", result["stability"]["filter-small"]["candidate"]["status"])
 
     def test_pair_validation_rejects_vendor_or_executable_identity_change(self):
         report_a, manifest = fixture()
@@ -133,6 +134,10 @@ class BenchmarkStatsTests(unittest.TestCase):
         result = validate_batch_pair(report_a, report_b, manifest)
         self.assertEqual("inconclusive", result["status"])
         self.assertTrue(any("incomplete round" in reason for reason in result["incomplete_reasons"]))
+        self.assertIsNone(result["stability"]["filter-small"]["candidate"]["drift"])
+        report_b["samples"].append(candidate_rows[-1])
+        result = validate_batch_pair(report_a, report_b, manifest)
+        self.assertEqual("inconclusive", result["status"])
         self.assertTrue(any("batch drift exceeds 10%" in reason for reason in result["incomplete_reasons"]))
 
     def test_medians_nearest_rank_and_exact_ratios(self):

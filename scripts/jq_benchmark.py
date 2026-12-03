@@ -19,6 +19,7 @@ import uuid
 
 from benchmark_process import run_posix
 from jq_benchmark_stats import diagnose_batch
+from jq_benchmark_summary import summarize as summarize_acceptance
 
 
 UNICORN_PACKAGE = "unicorn-engine-sys"
@@ -883,6 +884,16 @@ def collect(args: argparse.Namespace) -> int:
                     sample = {"sample_id": sample_id, "case_id": case["case_id"], "role": role,
                         "batch_id": args.batch, "phase": phase, "round_index": round_index,
                         "execution_order": order, "started_at": start, **process,
+                        # Every observation is a fresh process. Filesystem cache state is
+                        # uncontrolled; no cache flush or cold-cache claim is made.
+                        "cache_conditions": {
+                            "process": "fresh_process",
+                            "filesystem_cache": "uncontrolled_shared_os_cache",
+                            "cache_flush": False,
+                            "description": ("fresh process; filesystem cache state uncontrolled; no cache flush; "
+                                            "prior samples may have warmed shared caches" if phase != "initial" else
+                                            "fresh process; filesystem cache state uncontrolled; no cache flush")
+                        },
                         "stdout_path": stdout_path.relative_to(report).as_posix(), "stderr_path": stderr_path.relative_to(report).as_posix(),
                         "stdout_sha256": stdout_hash, "stderr_sha256": stderr_hash,
                         "correctness": correctness, "error_details": None if correctness == "passed" else
@@ -911,6 +922,9 @@ def main(argv: list[str] | None = None) -> int:
             return freeze(args)
         if args.operation == "collect":
             return collect(args)
+        if args.operation == "summarize":
+            _load_manifest(args.manifest, frozen=True)
+            return summarize_acceptance(args.manifest, args.report, args.compatibility, args.output)
         print(f"{args.operation} is not implemented yet", file=sys.stderr)
         return 2
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError, subprocess.SubprocessError) as error:
