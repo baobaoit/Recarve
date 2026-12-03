@@ -25,6 +25,10 @@ jobs:
           - host: intel-macos-x86_64
             runner: macos-15-intel
             native_key: intel-macos-native
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
     steps:
       - uses: actions/checkout@v4
         with:
