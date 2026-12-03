@@ -1,0 +1,67 @@
+name: jq native workload screening
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  screen:
+    name: Screen - ${{ matrix.host }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: linux-x86_64
+            runner: ubuntu-24.04
+            native_key: linux-native
+          - host: windows-x86_64
+            runner: windows-2025
+            native_key: windows-native
+          - host: intel-macos-x86_64
+            runner: macos-15-intel
+            native_key: intel-macos-native
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download pinned native jq 1.8.1
+        shell: bash
+        env:
+          NATIVE_KEY: ${{ matrix.native_key }}
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, pathlib, urllib.request
+          manifest = json.loads(pathlib.Path('benchmarks/jq/draft.json').read_text())
+          record = manifest['asset_records'][os.environ['NATIVE_KEY']]
+          path = pathlib.Path(record['filename'])
+          url = f"https://github.com/jqlang/jq/releases/download/jq-1.8.1/{path.name}"
+          urllib.request.urlretrieve(url + f"?run={os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}", path)
+          digest = hashlib.sha256(path.read_bytes()).hexdigest()
+          if digest != record['sha256']:
+              raise SystemExit(f'jq SHA-256 mismatch: {digest}')
+          if os.name != 'nt': path.chmod(0o755)
+          print(f'{path}: sha256={digest}')
+          PY
+      - name: Run native-only three-sample screening
+        shell: bash
+        env:
+          RECARVE_RUNNER_LABEL: ${{ matrix.runner }}
+        run: |
+          python scripts/jq_native_screen.py \
+            --manifest benchmarks/jq/draft.json \
+            --native "${{ matrix.native_key == 'windows-native' && 'jq-windows-amd64.exe' || matrix.native_key == 'linux-native' && 'jq-linux-amd64' || 'jq-macos-amd64' }}" \
+            --report "target/jq-benchmark/native-screen-${{ matrix.host }}-${{ github.run_id }}-${{ github.run_attempt }}"
+      - name: Retain screening report and raw streams
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jq-native-screen-${{ matrix.host }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: target/jq-benchmark/native-screen-${{ matrix.host }}-${{ github.run_id }}-${{ github.run_attempt }}/
+          if-no-files-found: warn
