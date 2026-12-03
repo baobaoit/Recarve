@@ -10,6 +10,7 @@ on:
           - calibration
           - filter-probe
           - unicorn-count
+          - native-screen
           - acceptance
         default: calibration
       baseline_ref:
@@ -41,9 +42,13 @@ permissions:
   contents: read
 
 jobs:
+  native-screen:
+    if: inputs.mode == 'native-screen'
+    uses: ./.github/workflows/jq-native-screen.yml
+
   calibrate:
     name: Calibrate - ${{ matrix.host }}
-    if: inputs.mode != 'acceptance'
+    if: inputs.mode != 'acceptance' && inputs.mode != 'native-screen'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     strategy:

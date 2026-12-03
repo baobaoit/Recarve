@@ -1,6 +1,7 @@
 name: jq native workload screening
 
 on:
+  workflow_call:
   workflow_dispatch:
 
 permissions:
