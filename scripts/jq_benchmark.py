@@ -269,7 +269,7 @@ def unicorn_source_identity(repository: Path, revision: str) -> dict[str, str]:
     root = repository.resolve()
     command = ["cargo", "metadata", "--manifest-path", str(root / "Cargo.toml"),
                "--locked", "--format-version", "1"]
-    result = subprocess.run(command, cwd=root, capture_output=True, text=True, check=False)
+    result = subprocess.run(command, cwd=root, capture_output=True, encoding="utf-8", check=False)
     if result.returncode != 0:
         raise ValueError(f"cargo metadata failed for {root}: {result.stderr.strip()}")
     try:
