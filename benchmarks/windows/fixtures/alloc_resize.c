@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "rounds.h"
+
 enum { initial = 64, grown = 8193, reduced = 23 };
 static volatile size_t impossible = SIZE_MAX;
 
@@ -49,7 +51,7 @@ int main(int argc, char **argv) {
         return failure == ENOMEM ? 0 : 5;
     }
 
-    unsigned long rounds = argc == 2 ? strtoul(argv[1], NULL, 10) : 128;
+    unsigned long rounds = argc == 2 ? parse_rounds(argv[1], 1000000) : 128;
     if (rounds == 0 || rounds > 1000000)
         return 2;
     unsigned long long checksum = 0;

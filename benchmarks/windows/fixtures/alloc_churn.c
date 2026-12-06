@@ -2,10 +2,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "rounds.h"
+
 enum { slots = 32 };
 
 int main(int argc, char **argv) {
-    unsigned long rounds = argc == 2 ? strtoul(argv[1], NULL, 10) : 128;
+    unsigned long rounds = argc == 2 ? parse_rounds(argv[1], 1000000) : 128;
     if (rounds == 0 || rounds > 1000000)
         return 2;
 

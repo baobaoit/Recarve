@@ -1,14 +1,15 @@
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
+
+#include "rounds.h"
 
 static uint64_t rotate(uint64_t value, unsigned shift) {
     return (value << shift) | (value >> (64 - shift));
 }
 
 int main(int argc, char **argv) {
-    unsigned long rounds = argc >= 2 ? strtoul(argv[1], NULL, 10) : 1000000;
+    unsigned long rounds = argc >= 2 ? parse_rounds(argv[1], 1000000000) : 1000000;
     if (rounds == 0 || rounds > 1000000000)
         return 2;
     int branches = argc == 3 && strcmp(argv[2], "branches") == 0;
