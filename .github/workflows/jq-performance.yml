@@ -25,6 +25,13 @@ on:
       manifest_id:
         description: Canonical frozen manifest SHA-256 for acceptance
         type: string
+      reference_run_id:
+        description: Apple Silicon reference run shared by both compatibility replay revisions
+        type: string
+      reference_artifact:
+        description: Artifact name in the Apple Silicon reference run
+        default: macos-arm64-reference-attempt1
+        type: string
   workflow_call:
     inputs:
       mode:
@@ -38,9 +45,15 @@ on:
         type: string
       manifest_id:
         type: string
+      reference_run_id:
+        type: string
+      reference_artifact:
+        default: macos-arm64-reference-attempt1
+        type: string
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   native-screen:
@@ -388,6 +401,8 @@ jobs:
     uses: ./.github/workflows/arm64-reference.yml
     with:
       runtime_ref: ${{ inputs.baseline_ref }}
+      reference_run_id: ${{ inputs.reference_run_id }}
+      reference_artifact: ${{ inputs.reference_artifact }}
 
   replay-candidate-reference:
     needs: replay-preflight
@@ -395,6 +410,8 @@ jobs:
     uses: ./.github/workflows/arm64-reference.yml
     with:
       runtime_ref: ${{ inputs.candidate_ref }}
+      reference_run_id: ${{ inputs.reference_run_id }}
+      reference_artifact: ${{ inputs.reference_artifact }}
 
   acceptance-batches:
     needs: acceptance-preflight

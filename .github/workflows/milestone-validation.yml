@@ -50,7 +50,10 @@ jobs:
           "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes=
 
   arm64-reference:
-    name: ARM64 reference and Linux replay
+    name: ARM64 reference and x86_64 replay
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/arm64-reference.yml
 
   jq-compatibility:

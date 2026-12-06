@@ -7,13 +7,27 @@ on:
         description: Full 40-character Recarve commit SHA to test
         required: false
         type: string
+      reference_run_id:
+        description: Run containing a frozen Apple Silicon reference corpus
+        type: string
+      reference_artifact:
+        description: Artifact name in the frozen reference run
+        default: macos-arm64-reference-attempt1
+        type: string
   workflow_dispatch:
+    inputs:
+      capture_windows_fixtures:
+        description: Build and capture the pinned Windows-suite ARM64 benchmark fixtures
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   runtime:
+    if: inputs.capture_windows_fixtures != true
     name: Resolve immutable runtime revision
     runs-on: ubuntu-24.04
     outputs:
@@ -47,6 +61,7 @@ jobs:
           printf 'ref=%s\nartifact_suffix=%s\n' "$ref" "$suffix" >> "$GITHUB_OUTPUT"
 
   reference:
+    if: inputs.reference_run_id == ''
     needs: runtime
     runs-on: macos-15
     timeout-minutes: 10
@@ -1408,6 +1423,7 @@ jobs:
 
   compare-x86:
     needs: [runtime, reference]
+    if: always() && needs.runtime.result == 'success' && (needs.reference.result == 'success' || (needs.reference.result == 'skipped' && inputs.reference_run_id != ''))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -1421,7 +1437,9 @@ jobs:
         id: step_02_download_native_reference_artifacts
         uses: actions/download-artifact@v4
         with:
-          name: macos-arm64-reference-${{ needs.runtime.outputs.artifact_suffix }}
+          name: ${{ inputs.reference_run_id != '' && inputs.reference_artifact || format('macos-arm64-reference-{0}', needs.runtime.outputs.artifact_suffix) }}
+          run-id: ${{ inputs.reference_run_id || github.run_id }}
+          github-token: ${{ inputs.reference_run_id != '' && github.token || '' }}
           path: reference
       - name: Compare Recarve with the native ARM64 result
         id: step_03_compare_recarve_with_the_native_arm64_result
@@ -1778,3 +1796,113 @@ jobs:
           if-no-files-found: ignore
 
       - *write_summary
+
+  compare-portable:
+    name: Portable ARM64 fixture replay (${{ matrix.host }})
+    needs: [runtime, reference]
+    if: always() && needs.runtime.result == 'success' && (needs.reference.result == 'success' || (needs.reference.result == 'skipped' && inputs.reference_run_id != ''))
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {host: linux, runner: ubuntu-24.04, binary: recarve}
+          - {host: windows, runner: windows-2025, binary: recarve.exe}
+          - {host: intel_macos, runner: macos-15-intel, binary: recarve}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.runtime.outputs.ref }}
+          path: runtime-source
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.reference_run_id != '' && inputs.reference_artifact || format('macos-arm64-reference-{0}', needs.runtime.outputs.artifact_suffix) }}
+          run-id: ${{ inputs.reference_run_id || github.run_id }}
+          github-token: ${{ inputs.reference_run_id != '' && github.token || '' }}
+          path: reference
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.90.0
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y cmake libclang-dev
+      - name: Locate Windows libclang
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $llvm = Join-Path $env:ProgramFiles 'LLVM/bin'
+          if (-not (Test-Path (Join-Path $llvm 'libclang.dll'))) { throw 'libclang.dll not found' }
+          "LIBCLANG_PATH=$llvm" >> $env:GITHUB_ENV
+      - name: Locate macOS libclang
+        if: runner.os == 'macOS'
+        run: echo "LIBCLANG_PATH=$(dirname "$(xcrun --find clang)")/../lib" >> "$GITHUB_ENV"
+      - name: Build pinned release
+        run: cargo build --locked --release --manifest-path runtime-source/Cargo.toml
+      - name: Replay native fixtures and record case outcomes
+        run: >-
+          python scripts/windows_reference_replay.py replay
+          --recarve runtime-source/target/release/${{ matrix.binary }}
+          --reference reference --report portable-replay --host ${{ matrix.host }}
+          --runtime-revision ${{ needs.runtime.outputs.ref }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arm64-portable-${{ matrix.host }}-${{ needs.runtime.outputs.artifact_suffix }}
+          path: portable-replay/
+          if-no-files-found: warn
+
+  windows-suite-fixtures:
+    if: inputs.capture_windows_fixtures == true
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and capture ARM64 fixture references
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          mkdir -p native-windows-assets/fixtures
+          git rev-parse HEAD > native-windows-assets/fixtures/source-revision.txt
+          clang --version > native-windows-assets/fixtures/compiler.txt
+          for name in alloc_churn alloc_resize compute_u64; do
+            optimization=-O0
+            if [[ "$name" == compute_u64 ]]; then optimization=-O2; fi
+            clang -arch arm64 "$optimization" -fno-stack-protector -Wl,-fixup_chains \
+              "benchmarks/windows/fixtures/$name.c" -o "native-windows-assets/fixtures/$name"
+            otool -L "native-windows-assets/fixtures/$name" > "native-windows-assets/fixtures/$name.libraries"
+            nm -u "native-windows-assets/fixtures/$name" > "native-windows-assets/fixtures/$name.imports"
+            otool -tvV "native-windows-assets/fixtures/$name" > "native-windows-assets/fixtures/$name.disassembly"
+          done
+          capture() {
+            local id="$1" fixture="$2"
+            shift 2
+            python benchmarks/windows/capture_reference.py --id "$id" --kind apple_silicon \
+              --host-id "macos-15-arm64-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --assets native-windows-assets \
+              --binary "native-windows-assets/fixtures/$fixture" --cwd "$RUNNER_TEMP" --timeout 30 -- "$@"
+          }
+          capture alloc-churn alloc_churn 128
+          capture alloc-resize alloc_resize 128
+          capture alloc-resize-zero alloc_resize zero
+          capture alloc-resize-failure alloc_resize failure
+          capture compute-u64 compute_u64 1000000
+          capture compute-branches compute_u64 1000000 branches
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-native-fixtures-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: native-windows-assets/
+          if-no-files-found: error
