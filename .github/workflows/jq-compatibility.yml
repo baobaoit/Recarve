@@ -247,6 +247,7 @@ jobs:
         run: python scripts/jq_compat.py collect --source jq-source --binary baseline/jq-release/jq-macos-arm64 --recarve ${{ matrix.binary }} --report target-report --long-suite-instruction-limit 3000000000
       - name: Write immutable report metadata
         if: always()
+        shell: bash
         env:
           RUNTIME_REF: ${{ needs.runtime.outputs.ref }}
           RECARVE_BINARY: ${{ matrix.binary }}
