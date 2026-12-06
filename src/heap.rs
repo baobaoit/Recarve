@@ -23,6 +23,7 @@ struct Allocation {
 
 impl Heap {
     fn find_space(&self, length: u64) -> Option<u64> {
+        diagnostic_scope!("allocation.find_space", "allocation");
         let mut address = HEAP_START;
         for (&start, allocation) in &self.allocations {
             if start - address >= length {
@@ -48,6 +49,7 @@ pub fn calloc(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     };
     let address = allocate(cpu, total)?;
     if address != 0 {
+        diagnostic_scope!("allocation.zero", "guest_memory");
         let zeroes = [0; PAGE_SIZE as usize];
         let mut offset = 0;
         while offset < total {
@@ -88,6 +90,7 @@ pub fn realloc(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
     let address = allocate(cpu, size)?;
     if address != 0 {
+        diagnostic_scope!("allocation.resize_copy", "guest_memory");
         let length = previous.requested.min(size);
         let mut buffer = [0; PAGE_SIZE as usize];
         let mut offset = 0;
@@ -113,6 +116,7 @@ pub fn free(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 }
 
 pub(crate) fn allocate(cpu: &mut Unicorn<'_, RuntimeData>, size: u64) -> Result<u64, String> {
+    diagnostic_scope!("allocation.reserve", "allocation");
     let Some(mapped) = size.max(1).checked_next_multiple_of(ALIGNMENT) else {
         return Ok(0);
     };
@@ -120,6 +124,7 @@ pub(crate) fn allocate(cpu: &mut Unicorn<'_, RuntimeData>, size: u64) -> Result<
         return Ok(0);
     };
     if !cpu.get_data().heap.initialized {
+        diagnostic_scope!("mapping.heap", "mapping");
         cpu.mem_map(HEAP_START, HEAP_SIZE, Prot::READ | Prot::WRITE)
             .map_err(unicorn_error)?;
         cpu.get_data_mut().heap.initialized = true;
@@ -135,6 +140,7 @@ pub(crate) fn allocate(cpu: &mut Unicorn<'_, RuntimeData>, size: u64) -> Result<
 }
 
 fn release(cpu: &mut Unicorn<'_, RuntimeData>, address: u64) -> Result<(), String> {
+    diagnostic_scope!("allocation.release", "allocation");
     cpu.get_data_mut()
         .heap
         .allocations

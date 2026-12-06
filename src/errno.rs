@@ -57,6 +57,7 @@ pub fn message(value: i32) -> Vec<u8> {
 }
 
 pub fn set(cpu: &mut Unicorn<'_, RuntimeData>, value: i32) -> Result<(), String> {
+    diagnostic_scope!("bridge.errno", "bridge");
     cpu.mem_write(CELL, &value.to_le_bytes())
         .map_err(unicorn_error)
 }

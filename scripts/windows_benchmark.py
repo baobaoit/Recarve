@@ -123,7 +123,8 @@ def read_build(binary, role, pinned=None):
     toolchain = object_record(meta.get("toolchain"), "toolchain")
     for key in ("rust", "compiler", "cmake", "libclang"):
         required_text(toolchain, key)
-    required_text(meta, "build_command")
+    if "runtime-diagnostics" in required_text(meta, "build_command"):
+        raise EvidenceError("diagnostic builds cannot be used for acceptance timing")
     return meta
 
 
@@ -188,7 +189,8 @@ def prepare_cases(cases, inputs, assets):
             verify_artifact(inputs, entry)
         env = object_record(case.get("env"), "environment")
         blocked = {"RECARVE_INSTRUCTION_LIMIT", "RECARVE_BRIDGE_PROFILE"}
-        if any(not isinstance(value, str) or name.upper() in blocked or "=" in name or not name
+        if any(not isinstance(value, str) or name.upper() in blocked
+               or name.upper().startswith("RECARVE_DIAGNOSTICS_") or "=" in name or not name
                for name, value in env.items()):
             raise EvidenceError(f"{key}: invalid case environment")
         if case.get("output_mode") != "file":

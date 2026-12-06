@@ -27,6 +27,7 @@ pub fn string_span(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 }
 
 pub fn copy(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    diagnostic_scope!("guest_memory.copy", "guest_memory");
     let dest = cpu.reg_read(X0).map_err(unicorn_error)?;
     let src = cpu.reg_read(X1).map_err(unicorn_error)?;
     let length = cpu.reg_read(X2).map_err(unicorn_error)?;
@@ -79,6 +80,7 @@ fn fill(
     value: u8,
     length: u64,
 ) -> Result<(), String> {
+    diagnostic_scope!("guest_memory.fill", "guest_memory");
     validate_buffer(cpu, dest, length, Prot::WRITE)?;
     let buffer = [value; CHUNK];
     let mut offset = 0;
@@ -132,6 +134,7 @@ pub fn c_string_length(
     address: u64,
     limit: u64,
 ) -> Result<u64, String> {
+    diagnostic_scope!("guest_memory.scan_string", "guest_memory");
     let regions = cpu.mem_regions().map_err(unicorn_error)?;
     let mut buffer = [0; CHUNK];
     let mut length = 0;
@@ -165,6 +168,7 @@ pub fn validate_buffer(
     count: u64,
     permission: Prot,
 ) -> Result<(), String> {
+    diagnostic_scope!("guest_memory.validate", "guest_memory");
     if count == 0 {
         return Ok(());
     }
@@ -282,6 +286,7 @@ fn read_range(
     address: u64,
     length: u64,
 ) -> Result<Vec<u8>, String> {
+    diagnostic_scope!("guest_memory.read", "guest_memory");
     validate_buffer(cpu, address, length, Prot::READ)?;
     let mut data = vec![0; length as usize];
     if length != 0 {

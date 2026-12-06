@@ -75,6 +75,7 @@ impl Files {
     }
 
     pub fn read(&mut self, descriptor: u32, bytes: &mut [u8]) -> io::Result<usize> {
+        diagnostic_scope!("host_io.file_read", "host_io");
         self.descriptors
             .get_mut(&descriptor)
             .ok_or(io::ErrorKind::InvalidInput)?
@@ -85,6 +86,7 @@ impl Files {
 
 impl InputFile {
     pub fn read_stdio(&mut self, bytes: &mut [u8]) -> (usize, Option<i32>) {
+        diagnostic_scope!("host_io.stream_read", "host_io");
         let mut transferred = 0;
         while !self.eof && transferred < bytes.len() {
             match self.reader.read(&mut bytes[transferred..]) {
@@ -145,7 +147,10 @@ fn read_mode(cpu: &Unicorn<'_, RuntimeData>) -> Result<bool, String> {
 
 fn open_file(cpu: &mut Unicorn<'_, RuntimeData>, address: u64) -> Result<u32, i32> {
     let path = path::read_path(cpu, address).map_err(|_| errno::EFAULT)?;
-    let file = File::open(path).map_err(|error| errno::from_io_error(error.kind()))?;
+    let file = {
+        diagnostic_scope!("host_io.open", "host_io");
+        File::open(path).map_err(|error| errno::from_io_error(error.kind()))?
+    };
     Ok(cpu.get_data_mut().files.insert(file))
 }
 

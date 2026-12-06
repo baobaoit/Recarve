@@ -387,10 +387,12 @@ fn install_bridge_dispatch(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), Str
         WRITE_ADDRESS,
         WRITE_ADDRESS + PAGE_SIZE - 1,
         |cpu, address, _| {
+            diagnostic_scope!("bridge.dispatch", "bridge");
             let Some(bridge) = cpu.get_data().bridges.get(&address).cloned() else {
                 return;
             };
             if let Err(error) = bridge(cpu) {
+                diagnostic_scope!("bridge.terminate_error", "bridge");
                 cpu.get_data_mut().bridge_error = Some(error);
                 let _ = cpu.emu_stop();
             }
@@ -410,6 +412,7 @@ fn install_qsort_return(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String
 }
 
 fn qsort(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    diagnostic_scope!("qsort.start", "bridge");
     let base = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)?;
     let count = cpu.reg_read(RegisterARM64::X1).map_err(unicorn_error)?;
     let size = cpu.reg_read(RegisterARM64::X2).map_err(unicorn_error)?;
@@ -518,6 +521,7 @@ fn qsort_continue_sift(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String>
 }
 
 fn qsort_return(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    diagnostic_scope!("qsort.continue", "bridge");
     let result = cpu.reg_read(RegisterARM64::X0).map_err(unicorn_error)? as i32;
     let comparison = cpu
         .get_data_mut()
@@ -966,6 +970,7 @@ impl Output {
     }
 
     fn with_writer<T>(self, action: impl FnOnce(&mut dyn Write) -> T) -> T {
+        diagnostic_scope!("host_io.output", "host_io");
         match self {
             Self::Stdout => action(&mut io::stdout().lock()),
             Self::Stderr => action(&mut io::stderr().lock()),

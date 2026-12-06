@@ -54,6 +54,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>, address: u64) -> Result<(), S
 }
 
 pub fn create(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    diagnostic_scope!("pthread.create", "bridge");
     let thread_pointer = cpu.reg_read(X0).map_err(unicorn_error)?;
     let routine = cpu.reg_read(X2).map_err(unicorn_error)?;
     let argument = cpu.reg_read(X3).map_err(unicorn_error)?;
@@ -93,6 +94,7 @@ pub fn create(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 }
 
 fn finish_created_thread(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    diagnostic_scope!("pthread.continue", "bridge");
     let result = cpu.reg_read(X0).map_err(unicorn_error)?;
     let pending = cpu
         .get_data_mut()
@@ -130,6 +132,7 @@ pub fn join(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 }
 
 pub fn once(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
+    diagnostic_scope!("pthread.once", "bridge");
     let control = cpu.reg_read(X0).map_err(unicorn_error)?;
     let routine = cpu.reg_read(X1).map_err(unicorn_error)?;
     validate_buffer(cpu, control, 8, Prot::WRITE)?;

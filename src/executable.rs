@@ -257,7 +257,10 @@ fn call_guest(
 ) -> Result<Option<Termination>, MachOError> {
     cpu.reg_write(RegisterARM64::LR, RETURN_ADDRESS)
         .map_err(unicorn_error)?;
-    let outcome = cpu.emu_start(pc, RETURN_ADDRESS, 0, instruction_limit);
+    let outcome = {
+        diagnostic_scope!("guest.execute", "bridge");
+        cpu.emu_start(pc, RETURN_ADDRESS, 0, instruction_limit)
+    };
     if let Some(error) = cpu.get_data_mut().bridge_error.take() {
         return Err(error.into());
     }

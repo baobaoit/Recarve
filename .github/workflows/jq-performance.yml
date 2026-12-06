@@ -13,6 +13,8 @@ on:
           - native-screen
           - compatibility-replay
           - acceptance
+          - windows-runtime-build
+          - windows-runtime-diagnostics
         default: calibration
       baseline_ref:
         description: Full source SHA of the pre-optimization runtime
@@ -68,16 +70,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - host: linux-x86_64
-            runner: ubuntu-24.04
-            native_key: linux-native
-          - host: windows-x86_64
-            runner: windows-2025
-            native_key: windows-native
-          - host: intel-macos-x86_64
-            runner: macos-15-intel
-            native_key: intel-macos-native
+        include: >-
+          ${{ startsWith(inputs.mode, 'windows-runtime-')
+              && fromJSON('[{"host":"windows-x86_64","runner":"windows-2025","native_key":"windows-native"}]')
+              || fromJSON('[
+                {"host":"linux-x86_64","runner":"ubuntu-24.04","native_key":"linux-native"},
+                {"host":"windows-x86_64","runner":"windows-2025","native_key":"windows-native"},
+                {"host":"intel-macos-x86_64","runner":"macos-15-intel","native_key":"intel-macos-native"}
+              ]') }}
     env:
       RECARVE_RUNNER_LABEL: ${{ matrix.runner }}
       PERFORMANCE_MODE: ${{ inputs.mode || 'calibration' }}
@@ -161,7 +161,13 @@ jobs:
         run: echo "LIBCLANG_PATH=$(dirname "$(xcrun --find clang)")/../lib" >> "$GITHUB_ENV"
       - name: Build release baseline from immutable checkout
         if: env.PERFORMANCE_MODE != 'unicorn-count'
-        run: cargo build --manifest-path immutable-baseline/Cargo.toml --release --locked --target-dir target/baseline
+        shell: bash
+        run: |
+          flags=()
+          if [ "$PERFORMANCE_MODE" = windows-runtime-diagnostics ]; then
+            flags+=(--features runtime-diagnostics)
+          fi
+          cargo build --manifest-path immutable-baseline/Cargo.toml --release --locked --target-dir target/baseline "${flags[@]}"
       - name: Record baseline binary and build metadata
         if: env.PERFORMANCE_MODE != 'unicorn-count'
         shell: bash
@@ -188,14 +194,23 @@ jobs:
                 'host':os.environ['HOST_NAME'],'os_version':platform.platform(),
                 'runner_image_version':os.environ.get('ImageVersion',os.environ.get('ImageOS'))}
           meta['unicorn_source']=jq_benchmark.unicorn_source_identity(pathlib.Path('immutable-baseline'),os.environ['BASELINE_SHA'])
+          if os.environ['PERFORMANCE_MODE']=='windows-runtime-diagnostics':
+              meta['build_command'] += ['--features','runtime-diagnostics']
           pathlib.Path('baseline').mkdir(exist_ok=True)
           pathlib.Path('baseline/metadata.json').write_text(json.dumps(meta,indent=2)+'\n',encoding='utf-8')
           destination=pathlib.Path('baseline')/binary.name
           destination.write_bytes(binary.read_bytes())
           if os.name!='nt': destination.chmod(destination.stat().st_mode|0o111)
           PY
+      - name: Upload isolated Windows runtime build
+        if: startsWith(env.PERFORMANCE_MODE, 'windows-runtime-')
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PERFORMANCE_MODE }}-${{ steps.revision.outputs.sha }}-attempt-${{ github.run_attempt }}
+          path: baseline/
+          if-no-files-found: error
       - name: Verify pinned jq release downloads and prepare fixtures
-        if: env.PERFORMANCE_MODE != 'unicorn-count'
+        if: env.PERFORMANCE_MODE != 'unicorn-count' && !startsWith(env.PERFORMANCE_MODE, 'windows-runtime-')
         shell: bash
         env:
           NATIVE_KEY: ${{ matrix.native_key }}

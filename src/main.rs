@@ -1,5 +1,14 @@
 use std::{env, ffi::OsStr, fs, process::ExitCode};
 
+macro_rules! diagnostic_scope {
+    ($operation:literal, $scope:literal) => {
+        #[cfg(feature = "runtime-diagnostics")]
+        let _diagnostic_scope = crate::diagnostics::enter($operation, $scope);
+    };
+}
+
+#[cfg(feature = "runtime-diagnostics")]
+mod diagnostics;
 mod environment;
 mod errno;
 mod executable;
@@ -77,8 +86,13 @@ fn run() -> Result<ExitCode, String> {
             .next()
             .ok_or("usage: recarve run <arm64-mach-o-executable>")?;
         let guest_args: Vec<_> = std::iter::once(path.clone()).chain(args).collect();
-        let status = executable::run(&read_file(&path)?, &guest_args)
-            .map_err(|error| format!("{path:?}: {error}"))?;
+        let bytes = read_file(&path)?;
+        #[cfg(feature = "runtime-diagnostics")]
+        diagnostics::start()?;
+        let result = executable::run(&bytes, &guest_args);
+        #[cfg(feature = "runtime-diagnostics")]
+        diagnostics::finish()?;
+        let status = result.map_err(|error| format!("{path:?}: {error}"))?;
         return Ok(ExitCode::from(status));
     }
     let input = args

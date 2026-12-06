@@ -6,9 +6,11 @@ from statistics import median
 import sys
 
 from windows_benchmark import (
-    METRIC, cases_by_id, load_manifest, rounds, sample_passes, write_json,
+    BOUNDARY, METRIC, cases_by_id, load_manifest, rounds, sample_passes, write_json,
 )
-from windows_evidence import EvidenceError, artifact, compare_captures, read_object, verify_artifact
+from windows_evidence import (
+    EvidenceError, artifact, compare_captures, read_object, required_int, verify_artifact, verify_trial,
+)
 
 
 def unstable(observed):
@@ -23,7 +25,9 @@ def repeatable_improvement(control, candidate):
 
 def batch_validate(folder, batch, label, manifest, cases):
     if (batch.get("schema_version") != 1 or batch.get("manifest_id") != manifest["manifest_id"]
-            or batch.get("batch") != label or batch.get("memory_metric") != METRIC):
+            or batch.get("batch") != label or batch.get("memory_metric") != METRIC
+            or batch.get("timing_boundary") != BOUNDARY
+            or batch.get("status") not in ("complete", "incomplete", "failed")):
         raise EvidenceError(f"{label}: incompatible batch identity or metric")
     build_roles = cases_by_id(batch["builds"], "role")
     runtime_roles = ("control",) if batch["kind"] == "baseline" else ("control", "candidate")
@@ -45,6 +49,7 @@ def batch_validate(folder, batch, label, manifest, cases):
     windows = batch["host"]
     if windows.get("platform") != "Windows" or windows.get("architecture", "").lower() not in ("amd64", "x86_64"):
         raise EvidenceError(f"{label}: Windows x86_64 evidence required")
+    resolution = required_int(windows, "clock_resolution_ns", minimum=1)
     policy = manifest["sample_policy"]
     expected = []
     for key, case in cases.items():
@@ -65,19 +70,29 @@ def batch_validate(folder, batch, label, manifest, cases):
     measured = defaultdict(list)
     for sequence, row in enumerate(samples):
         key, role = row["case_id"], row["role"]
+        status = "incomplete"
         try:
-            if row.get("sequence") != sequence or not sample_passes(row):
-                raise EvidenceError(row.get("reason") or "invalid observation")
-            if row["duration_ns"] <= windows["clock_resolution_ns"]:
-                raise EvidenceError("elapsed time is within clock resolution")
+            if row.get("sequence") != sequence:
+                raise EvidenceError("invalid sequence number")
+            if row.get("execution") in ("timeout", "instruction_limit"):
+                status = "failed"
+                raise EvidenceError(row.get("reason") or row["execution"])
+            if row.get("execution") != "exited":
+                raise EvidenceError(row.get("reason") or "invocation did not exit")
             captures = {channel: verify_artifact(folder, row[channel]) for channel in ("stdout", "stderr")}
+            required_int(row, "exit_status")
             reasons = compare_captures(cases[key]["reference"], role, captures, row["exit_status"])
-            if reasons:
-                raise EvidenceError(", ".join(reasons))
+            if reasons or row.get("correctness") == "failed":
+                status = "failed"
+                raise EvidenceError(", ".join(reasons) or row.get("reason") or "incorrect observation")
+            if not sample_passes(row):
+                raise EvidenceError(row.get("reason") or "unusable observation")
+            if row["duration_ns"] <= resolution:
+                raise EvidenceError("elapsed time is within clock resolution")
             if row["phase"] == "measured":
                 measured[key, role].append((row["duration_ns"], row["peak_memory_bytes"]))
         except (OSError, ValueError) as error:
-            failures[key, role].append(f"sample {sequence}: {error}")
+            failures[key, role].append((status, f"sample {sequence}: {error}"))
     return missing, failures, measured
 
 
@@ -90,18 +105,20 @@ def evaluate(manifest, cases, batches, batch_inputs):
     for index, data in enumerate(batch_inputs):
         missing, failures, observed = data
         label = "AB"[index]
-        if missing:
+        if missing or batches[index]["status"] == "incomplete":
             statuses.add("incomplete")
-        if batches[index]["status"] != "complete":
-            statuses.add("incomplete" if missing or batches[index]["status"] == "incomplete" else "failed")
+        if batches[index]["status"] == "failed" and not failures:
+            statuses.add("failed")
         for key, case in cases.items():
             roles = ["control"] if kind == "baseline" else ["control", "candidate"]
             if case.get("native_jq_args") is not None:
                 roles.append("native_jq")
             for role in roles:
                 values = observed.get((key, role), [])
-                reasons = failures.get((key, role), [])
-                state = "failed" if reasons else "pass"
+                issues = failures.get((key, role), [])
+                reasons = [reason for _, reason in issues]
+                states = {state for state, _ in issues}
+                state = next((state for state in ("failed", "incomplete") if state in states), "pass")
                 if len(values) != manifest["sample_policy"]["samples_per_role"] and not reasons:
                     state, reasons = "incomplete", ["missing measured observations"]
                 elapsed, memory = (map(median, zip(*values)) if state == "pass" else (None, None))
@@ -166,21 +183,34 @@ def summarize(args):
     for key in ("manifest_id", "attempt_id", "kind", "builds", "timing_boundary"):
         if a.get(key) != b.get(key):
             raise EvidenceError(f"batch pair differs in {key}")
-    for key in ("id", "platform", "architecture", "os_build", "cpu", "ram_bytes", "environment"):
+    for key in ("id", "platform", "architecture", "os_build", "cpu", "logical_cpus",
+                "ram_bytes", "environment", "conditions"):
         if a["host"].get(key) != b["host"].get(key):
             raise EvidenceError(f"batch pair differs in host {key}")
     inspected = [batch_validate(folder, batch, label, manifest, cases)
                  for folder, batch, label in zip(sources, batches, "AB", strict=True)]
-    statuses, results, comparisons, wins = evaluate(manifest, cases, batches, inspected)
+    statuses, results, comparisons, _ = evaluate(manifest, cases, batches, inspected)
     reasons = []
     evidence = read_object(args.evidence) if args.evidence else {}
     kind = a["kind"]
+    isolated = None
+    trial_artifacts = []
     if kind == "isolated":
-        trial = next((trial for trial in evidence.get("trials", []) if trial.get("id") == args.trial), None)
-        if trial is None or not trial.get("diagnostic_artifacts"):
+        trials = [trial for trial in evidence.get("trials", []) if trial.get("id") == args.trial]
+        try:
+            if not args.trial or len(trials) != 1 or not trials[0].get("diagnostic_artifacts"):
+                raise EvidenceError("isolated trial identity or diagnostic evidence missing")
+            trial = trials[0]
+            build_roles = cases_by_id(a["builds"], "role")
+            for role in ("control", "candidate"):
+                if trial.get(f"{role}_revision") != build_roles[role]["source_revision"]:
+                    raise EvidenceError(f"trial {role} revision differs from batch")
+            trial_artifacts = verify_trial(args.evidence.parent, trial, cases)
+            isolated = trial
+        except EvidenceError as error:
             statuses.add("incomplete")
-            reasons.append("isolated trial identity or diagnostic evidence missing")
-        elif not any(row["case_id"] in trial["target_case_ids"] and (
+            reasons.append(str(error))
+        if isolated and not any(row["case_id"] in isolated["target_case_ids"] and (
                 row["elapsed_repeatable_improvement"] or row["memory_repeatable_improvement"])
                 for row in comparisons):
             statuses.add("failed")
@@ -197,13 +227,30 @@ def summarize(args):
         target = args.output / label
         shutil.copytree(folder, target)
         copied.append(artifact(args.output, target / "batch.json"))
+    if isolated:
+        copied_trial = {}
+        for record in trial_artifacts:
+            source = verify_artifact(args.evidence.parent, record)
+            target = args.output / "evidence" / record["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, target)
+            copied_trial[record["path"]] = artifact(args.output, target)
+        comparison = isolated.get("comparison_artifact")
+        isolated = dict(
+            isolated,
+            diagnostic_artifacts=[copied_trial[record["path"]] for record in isolated["diagnostic_artifacts"]],
+            comparison_artifact=copied_trial[comparison["path"]] if comparison else None,
+        )
+    report_trials = [isolated] if isolated else evidence.get("trials", [])
     output = dict(schema_version=1, manifest_id=manifest["manifest_id"], attempt_id=a["attempt_id"],
                   kind=kind, status=status, batch_reports=copied, case_results=results,
                   comparisons=comparisons, compatibility_inventory=None, performance_targets=None,
                   compatibility_evidence=evidence.get("compatibility_evidence", []),
-                  trials=evidence.get("trials", []), reproduction=sys.argv)
+                  trials=report_trials, reproduction=sys.argv)
     write_json(args.output / "comparison.json", output)
-    lines = [f"# Windows runtime comparison: {status}", "", *reasons]
+    lines = [f"# Windows runtime comparison ({status})", "",
+             "[Batch A](A/batch.json) · [Batch B](B/batch.json) · [Comparison report](comparison.json)",
+             "", *reasons]
     categories = ("startup", "processing", "allocation", "compute")
     for category in categories:
         lines += ["", f"## {category.title()}", ""]
@@ -212,5 +259,15 @@ def summarize(args):
                 lines.append(f"- {row['case_id']} {row['batch']} {row['role']}: "
                              f"{row['status']}, {row['median_duration_ns']} ns, "
                              f"{row['median_peak_memory_bytes']} peak committed bytes")
+                for reason in row["reasons"]:
+                    lines.append(f"  - {reason}")
+        for row in comparisons:
+            if cases[row["case_id"]]["category"] != category:
+                continue
+            name = f"{row['case_id']} batch {row['batch']}"
+            if row["startup_added_ns_vs_native"] is not None:
+                lines.append(f"- {name} added {row['startup_added_ns_vs_native']:g} ns versus native jq.")
+            if row["processing_slowdown_vs_native"] is not None:
+                lines.append(f"- {name} took {row['processing_slowdown_vs_native']:.3f}× native jq time.")
     (args.output / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return int(status != "pass")
