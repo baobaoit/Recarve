@@ -100,3 +100,26 @@ checks their exit codes. Each job publishes a Summary table and artifacts with
 the raw logs and JSON results. A matrix failure identifies a compatibility gap
 or a failure before the test could run. Upstream shell drivers can stop within
 a group after their first failing check.
+
+## Access files from a macOS guest on Windows
+
+Use relative guest paths from Recarve's working directory or drive-absolute
+paths such as `C:/data/input.json`. Set `RECARVE_WINDOWS_ROOT` to an existing
+local directory with an absolute drive-letter path to map guest paths such as
+`/data/input.json` under that directory. With the setting unset, Recarve uses
+the existing MSYS path conventions.
+
+```powershell
+$env:RECARVE_WINDOWS_ROOT = Join-Path (Get-Location).Path 'guest-files'
+$data = Join-Path $env:RECARVE_WINDOWS_ROOT 'data'
+New-Item -ItemType Directory -Force -Path $data | Out-Null
+Set-Content -LiteralPath (Join-Path $data 'input.json') -Value '{"tag":"mapped"}' -Encoding ascii
+cargo run --locked -- run ./jq-macos-arm64 -r '.tag' '/data/input.json'
+```
+
+The command prints `mapped`. Guest file operations support reading, writing,
+seeking, querying metadata, creation, truncation, and appending. Guests can
+also create directories, rename files, and unlink file entries. A mapped path
+that leaves the configured root fails with Darwin `EACCES`. An invalid root
+setting fails before the guest starts. See the [Windows guest resource
+contract](specs/003-improve-windows-runtime/contracts/windows-resources.md).
