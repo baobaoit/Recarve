@@ -25,6 +25,10 @@ on:
       candidate_ref:
         description: Full candidate commit SHA for acceptance or compatibility replay
         type: string
+      candidate_heap_trial:
+        description: Build the compatibility candidate with the isolated heap allocator
+        type: boolean
+        default: false
       manifest_id:
         description: Canonical frozen manifest SHA-256 for acceptance
         type: string
@@ -46,6 +50,9 @@ on:
         type: string
       candidate_ref:
         type: string
+      candidate_heap_trial:
+        type: boolean
+        default: false
       manifest_id:
         type: string
       reference_run_id:
@@ -413,6 +420,7 @@ jobs:
     uses: ./.github/workflows/jq-compatibility.yml
     with:
       runtime_ref: ${{ inputs.candidate_ref }}
+      heap_trial: ${{ inputs.candidate_heap_trial }}
       evaluate_in_caller: true
 
   replay-baseline-reference:
@@ -430,6 +438,7 @@ jobs:
     uses: ./.github/workflows/arm64-reference.yml
     with:
       runtime_ref: ${{ inputs.candidate_ref }}
+      heap_trial: ${{ inputs.candidate_heap_trial }}
       reference_run_id: ${{ inputs.reference_run_id }}
       reference_artifact: ${{ inputs.reference_artifact }}
 

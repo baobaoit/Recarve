@@ -11,6 +11,10 @@ on:
         description: Let the acceptance evaluator classify per-case regressions
         default: false
         type: boolean
+      heap_trial:
+        description: Build the isolated heap allocator for replay
+        default: false
+        type: boolean
   workflow_dispatch:
 
 permissions:
@@ -239,7 +243,10 @@ jobs:
       - name: Build Recarve
         id: build
         working-directory: runtime-source
-        run: cargo build --release --locked
+        shell: bash
+        env:
+          RUNTIME_FEATURES: ${{ inputs.heap_trial && 'heap-free-span-trial' || '' }}
+        run: cargo build --release --locked --features "$RUNTIME_FEATURES"
       - name: Run the same release suites through Recarve
         id: collect
         env:
@@ -251,6 +258,7 @@ jobs:
         env:
           RUNTIME_REF: ${{ needs.runtime.outputs.ref }}
           RECARVE_BINARY: ${{ matrix.binary }}
+          RUNTIME_FEATURES: ${{ inputs.heap_trial && 'heap-free-span-trial' || '' }}
         run: |
           python - <<'PY'
           import hashlib
@@ -270,6 +278,7 @@ jobs:
           metadata = {
               "schema_version": 1,
               "runtime_ref": os.environ["RUNTIME_REF"],
+              "runtime_features": os.environ["RUNTIME_FEATURES"].split(),
               "results_sha256": digest.hexdigest(),
           }
           if binary.is_file():
