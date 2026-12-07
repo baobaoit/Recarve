@@ -20,6 +20,15 @@ on:
         description: Build and capture the pinned Windows-suite ARM64 benchmark fixtures
         type: boolean
         default: false
+      resource_reference_run_id:
+        description: Apple Silicon resource capture run to replay on Windows
+        type: string
+      resource_reference_artifact:
+        description: Artifact name in the Apple Silicon resource capture run
+        type: string
+      resource_runtime_ref:
+        description: Full Recarve commit SHA to use for Windows resource replay
+        type: string
 
 permissions:
   contents: read
@@ -27,7 +36,7 @@ permissions:
 
 jobs:
   runtime:
-    if: inputs.capture_windows_fixtures != true
+    if: inputs.capture_windows_fixtures != true && inputs.resource_reference_run_id == ''
     name: Resolve immutable runtime revision
     runs-on: ubuntu-24.04
     outputs:
@@ -1941,4 +1950,66 @@ jobs:
         with:
           name: windows-native-fixtures-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: native-windows-assets/
+          if-no-files-found: error
+
+  windows-resource-replay:
+    if: inputs.resource_reference_run_id != ''
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify replay inputs
+        shell: bash
+        env:
+          RUNTIME_REF: ${{ inputs.resource_runtime_ref }}
+          ARTIFACT: ${{ inputs.resource_reference_artifact }}
+          RUN_ID: ${{ inputs.resource_reference_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$RUNTIME_REF" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$ARTIFACT" =~ ^windows-native-fixtures-[a-f0-9]{40}-attempt-[0-9]+$ ]]
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.resource_runtime_ref }}
+          path: resource-runtime
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.90.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.resource_reference_artifact }}
+          run-id: ${{ inputs.resource_reference_run_id }}
+          github-token: ${{ github.token }}
+          path: resource-assets
+      - name: Build the pinned Windows runtime
+        shell: pwsh
+        run: |
+          $env:LIBCLANG_PATH = Join-Path $env:ProgramFiles 'LLVM/bin'
+          cargo build --manifest-path resource-runtime/Cargo.toml --release --locked
+      - name: Replay file and stream cases
+        shell: bash
+        env:
+          RUNTIME_REF: ${{ inputs.resource_runtime_ref }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location \
+            https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-macos-arm64 \
+            --output resource-assets/jq-macos-arm64
+          python scripts/windows_resource_replay.py --runtime resource-runtime/target/release/recarve.exe \
+            --runtime-revision "$RUNTIME_REF" --assets resource-assets --output resource-report
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-resource-replay-${{ inputs.resource_runtime_ref }}-attempt-${{ github.run_attempt }}
+          path: |
+            resource-report/results.json
+            resource-report/*/stdout
+            resource-report/*/stderr
           if-no-files-found: error

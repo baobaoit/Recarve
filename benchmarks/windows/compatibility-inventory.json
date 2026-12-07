@@ -20,6 +20,11 @@
       "path": "target/windows-runtime/native-reference/runtime-metadata.json",
       "sha256": "2b233a8bbdc2ddbe29859c36f1cf8bfca3a3c13cf8b990f7ff7c693f1860cfdd",
       "size_bytes": 175
+    },
+    {
+      "path": "scripts/windows_resource_replay.py",
+      "sha256": "87dc7086c3e2d55a6d5d79573335314ab1f7e77a9ca28882857d82643a9826ae",
+      "size_bytes": 9824
     }
   ],
   "entries": [
@@ -790,6 +795,190 @@
       "reference_id": "arm64:b785b85f7dea177aa38bb818e50b1989e81b13dea0ae5cc1e0a8c13680a622c6:qsort",
       "baseline_expectation": "observed",
       "candidate_expectation": "preserve"
+    },
+    {
+      "id": "resource-relative",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-relative",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-drive",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-drive",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-mapped",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-mapped",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-unicode",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-unicode",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-missing",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-missing",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-streams",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-streams",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-write",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-write",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-denied",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-denied",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-mkdir",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-mkdir",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-mkdir-existing",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-mkdir-existing",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-mkdir-missing-parent",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-mkdir-missing-parent",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-rename-replace",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-rename-replace",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-rename-link",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-rename-link",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-unlink-link",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-unlink-link",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-unlink",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-unlink",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-streams-merged",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-streams-merged",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-outside-file",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-outside-file",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-outside-parent",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-outside-parent",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-mixed-in-forward",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-rename-replace",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-mixed-in-reverse",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-rename-replace",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-mixed-out-forward",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-mixed-out-forward",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-mixed-out-reverse",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-mixed-out-reverse",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-jq-mapped-gap",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-jq-mapped-gap",
+      "baseline_expectation": "failed",
+      "candidate_expectation": "pass"
     }
   ]
 }
