@@ -1,0 +1,539 @@
+{
+  "schema_version": 1,
+  "state": "frozen",
+  "manifest_id": "0680798aa6d79f2751d2fe93679446694935cf87f78350b88524f975837f5926",
+  "baseline_revision": "918be47e80a46d24c0d1414d5da8dbdeac58cc53",
+  "cases": [
+    {
+      "id": "jq-version",
+      "category": "startup",
+      "program": {
+        "id": "jq",
+        "release": "1.8.1",
+        "source_revision": "4467af7068b1bcd7f882defff6e7ea674c5357f4",
+        "build_identity": "Upstream pinned jq release binaries",
+        "guest_binary": {
+          "path": "jq-macos-arm64",
+          "sha256": "a9fe3ea2f86dfc72f6728417521ec9067b343277152b114f4e98d8cb0e263603",
+          "size_bytes": 841408
+        },
+        "native_windows_binary": {
+          "path": "jq-windows-amd64.exe",
+          "sha256": "23cb60a1354eed6bcc8d9b9735e8c7b388cd1fdcb75726b93bc299ef22dd9334",
+          "size_bytes": 1026560
+        }
+      },
+      "args": [
+        "--version"
+      ],
+      "cwd": ".",
+      "env": {
+        "LC_ALL": "C",
+        "LANG": "C",
+        "TZ": "UTC",
+        "NO_COLOR": "1",
+        "TERM": "dumb"
+      },
+      "stdin": null,
+      "input_files": [],
+      "output_mode": "file",
+      "timeout_seconds": 30,
+      "instruction_limit": 10000000,
+      "work": null,
+      "reference": {
+        "id": "jq-version",
+        "kind": "native_windows_jq",
+        "host_id": "local-windows",
+        "program_sha256": "23cb60a1354eed6bcc8d9b9735e8c7b388cd1fdcb75726b93bc299ef22dd9334",
+        "stdout": {
+          "path": "references/jq-version/stdout",
+          "sha256": "54331197baf50da2a8a20c930db4125b07765eb93c0c441930bd5bd53421ea62",
+          "size_bytes": 9
+        },
+        "stderr": {
+          "path": "references/jq-version/stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size_bytes": 0
+        },
+        "exit_status": 0,
+        "path_substitutions": []
+      },
+      "native_jq_args": [
+        "--binary",
+        "--version"
+      ]
+    },
+    {
+      "id": "jq-stdin",
+      "category": "processing",
+      "program": {
+        "id": "jq",
+        "release": "1.8.1",
+        "source_revision": "4467af7068b1bcd7f882defff6e7ea674c5357f4",
+        "build_identity": "Upstream pinned jq release binaries",
+        "guest_binary": {
+          "path": "jq-macos-arm64",
+          "sha256": "a9fe3ea2f86dfc72f6728417521ec9067b343277152b114f4e98d8cb0e263603",
+          "size_bytes": 841408
+        },
+        "native_windows_binary": {
+          "path": "jq-windows-amd64.exe",
+          "sha256": "23cb60a1354eed6bcc8d9b9735e8c7b388cd1fdcb75726b93bc299ef22dd9334",
+          "size_bytes": 1026560
+        }
+      },
+      "args": [
+        "-c",
+        "."
+      ],
+      "cwd": ".",
+      "env": {
+        "LC_ALL": "C",
+        "LANG": "C",
+        "TZ": "UTC",
+        "NO_COLOR": "1",
+        "TERM": "dumb"
+      },
+      "stdin": {
+        "path": "stdin.jsonl",
+        "sha256": "dd5838a138222bc239e3028908704ce0a2e9a4812258735d89acab06a6a98268",
+        "size_bytes": 6817
+      },
+      "input_files": [],
+      "output_mode": "file",
+      "timeout_seconds": 30,
+      "instruction_limit": 100000000,
+      "work": {
+        "units": 256,
+        "unit": "records"
+      },
+      "reference": {
+        "id": "jq-stdin",
+        "kind": "native_windows_jq",
+        "host_id": "local-windows",
+        "program_sha256": "23cb60a1354eed6bcc8d9b9735e8c7b388cd1fdcb75726b93bc299ef22dd9334",
+        "stdout": {
+          "path": "references/jq-stdin/stdout",
+          "sha256": "dd5838a138222bc239e3028908704ce0a2e9a4812258735d89acab06a6a98268",
+          "size_bytes": 6817
+        },
+        "stderr": {
+          "path": "references/jq-stdin/stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size_bytes": 0
+        },
+        "exit_status": 0,
+        "path_substitutions": []
+      },
+      "native_jq_args": [
+        "--binary",
+        "-c",
+        "."
+      ]
+    },
+    {
+      "id": "jq-file",
+      "category": "processing",
+      "program": {
+        "id": "jq",
+        "release": "1.8.1",
+        "source_revision": "4467af7068b1bcd7f882defff6e7ea674c5357f4",
+        "build_identity": "Upstream pinned jq release binaries",
+        "guest_binary": {
+          "path": "jq-macos-arm64",
+          "sha256": "a9fe3ea2f86dfc72f6728417521ec9067b343277152b114f4e98d8cb0e263603",
+          "size_bytes": 841408
+        },
+        "native_windows_binary": {
+          "path": "jq-windows-amd64.exe",
+          "sha256": "23cb60a1354eed6bcc8d9b9735e8c7b388cd1fdcb75726b93bc299ef22dd9334",
+          "size_bytes": 1026560
+        }
+      },
+      "args": [
+        "-c",
+        ".",
+        "named.jsonl"
+      ],
+      "cwd": ".",
+      "env": {
+        "LC_ALL": "C",
+        "LANG": "C",
+        "TZ": "UTC",
+        "NO_COLOR": "1",
+        "TERM": "dumb"
+      },
+      "stdin": null,
+      "input_files": [
+        {
+          "path": "named.jsonl",
+          "sha256": "229626b12c46dbf90fb0758cf919b9fb5abed1f19437ba1939eea7d744ac9634",
+          "size_bytes": 6927
+        }
+      ],
+      "output_mode": "file",
+      "timeout_seconds": 30,
+      "instruction_limit": 100000000,
+      "work": {
+        "units": 256,
+        "unit": "records"
+      },
+      "reference": {
+        "id": "jq-file",
+        "kind": "native_windows_jq",
+        "host_id": "local-windows",
+        "program_sha256": "23cb60a1354eed6bcc8d9b9735e8c7b388cd1fdcb75726b93bc299ef22dd9334",
+        "stdout": {
+          "path": "references/jq-file/stdout",
+          "sha256": "229626b12c46dbf90fb0758cf919b9fb5abed1f19437ba1939eea7d744ac9634",
+          "size_bytes": 6927
+        },
+        "stderr": {
+          "path": "references/jq-file/stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size_bytes": 0
+        },
+        "exit_status": 0,
+        "path_substitutions": []
+      },
+      "native_jq_args": [
+        "--binary",
+        "-c",
+        ".",
+        "named.jsonl"
+      ]
+    },
+    {
+      "id": "alloc-churn",
+      "category": "allocation",
+      "program": {
+        "id": "alloc_churn",
+        "release": "windows-suite-v1",
+        "source_revision": "8162b84038940747401b44ebdad48dfc3aebe4dc",
+        "guest_binary": {
+          "path": "fixtures/alloc_churn",
+          "sha256": "40fe6b6cc552067bcfae4b2c8d2bf920fa93bbf4ab81f369ab2be03dc46bf260",
+          "size_bytes": 33624
+        },
+        "native_windows_binary": null,
+        "build_identity": "Apple clang version 17.0.0 (clang-1700.0.13.5)\nTarget: arm64-apple-darwin24.6.0\nThread model: posix\nInstalledDir: /Applications/Xcode_16.4.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin; -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains"
+      },
+      "args": [
+        "128"
+      ],
+      "cwd": ".",
+      "env": {
+        "LC_ALL": "C",
+        "LANG": "C",
+        "TZ": "UTC",
+        "NO_COLOR": "1",
+        "TERM": "dumb"
+      },
+      "stdin": null,
+      "input_files": [],
+      "output_mode": "file",
+      "timeout_seconds": 30,
+      "instruction_limit": 100000000,
+      "work": {
+        "units": 128,
+        "unit": "allocation rounds"
+      },
+      "reference": {
+        "id": "alloc-churn",
+        "kind": "apple_silicon",
+        "host_id": "macos-15-arm64-47654418934-1",
+        "program_sha256": "40fe6b6cc552067bcfae4b2c8d2bf920fa93bbf4ab81f369ab2be03dc46bf260",
+        "stdout": {
+          "path": "references/alloc-churn/stdout",
+          "sha256": "0834f95516e0c8be9997372ac0495ab5f7ae892e8bbdfec3dcfd8101f847c11c",
+          "size_bytes": 7
+        },
+        "stderr": {
+          "path": "references/alloc-churn/stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size_bytes": 0
+        },
+        "exit_status": 0,
+        "path_substitutions": []
+      },
+      "native_jq_args": null
+    },
+    {
+      "id": "alloc-resize",
+      "category": "allocation",
+      "program": {
+        "id": "alloc_resize",
+        "release": "windows-suite-v1",
+        "source_revision": "8162b84038940747401b44ebdad48dfc3aebe4dc",
+        "guest_binary": {
+          "path": "fixtures/alloc_resize",
+          "sha256": "f10f1b68ee4dbc45fbcf578cca5a5c31e095f5b1c9e34de460430c7b51e03dc0",
+          "size_bytes": 50304
+        },
+        "native_windows_binary": null,
+        "build_identity": "Apple clang version 17.0.0 (clang-1700.0.13.5)\nTarget: arm64-apple-darwin24.6.0\nThread model: posix\nInstalledDir: /Applications/Xcode_16.4.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin; -arch arm64 -O0 -fno-stack-protector -Wl,-fixup_chains"
+      },
+      "args": [
+        "128"
+      ],
+      "cwd": ".",
+      "env": {
+        "LC_ALL": "C",
+        "LANG": "C",
+        "TZ": "UTC",
+        "NO_COLOR": "1",
+        "TERM": "dumb"
+      },
+      "stdin": null,
+      "input_files": [],
+      "output_mode": "file",
+      "timeout_seconds": 30,
+      "instruction_limit": 100000000,
+      "work": {
+        "units": 128,
+        "unit": "allocation rounds"
+      },
+      "reference": {
+        "id": "alloc-resize",
+        "kind": "apple_silicon",
+        "host_id": "macos-15-arm64-47654418934-1",
+        "program_sha256": "f10f1b68ee4dbc45fbcf578cca5a5c31e095f5b1c9e34de460430c7b51e03dc0",
+        "stdout": {
+          "path": "references/alloc-resize/stdout",
+          "sha256": "d39bd2181876324d67c967228eef203794a5bf3332cf268eb4edf264f3062d60",
+          "size_bytes": 6
+        },
+        "stderr": {
+          "path": "references/alloc-resize/stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size_bytes": 0
+        },
+        "exit_status": 0,
+        "path_substitutions": []
+      },
+      "native_jq_args": null
+    },
+    {
+      "id": "compute-u64",
+      "category": "compute",
+      "program": {
+        "id": "compute_u64",
+        "release": "windows-suite-v1",
+        "source_revision": "8162b84038940747401b44ebdad48dfc3aebe4dc",
+        "guest_binary": {
+          "path": "fixtures/compute_u64",
+          "sha256": "19d8cc6976221c06aaa510b685f2b376eedb79b5abcfecf637f627dc776e62e7",
+          "size_bytes": 33480
+        },
+        "native_windows_binary": null,
+        "build_identity": "Apple clang version 17.0.0 (clang-1700.0.13.5)\nTarget: arm64-apple-darwin24.6.0\nThread model: posix\nInstalledDir: /Applications/Xcode_16.4.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin; -arch arm64 -O2 -fno-stack-protector -Wl,-fixup_chains"
+      },
+      "args": [
+        "1000000"
+      ],
+      "cwd": ".",
+      "env": {
+        "LC_ALL": "C",
+        "LANG": "C",
+        "TZ": "UTC",
+        "NO_COLOR": "1",
+        "TERM": "dumb"
+      },
+      "stdin": null,
+      "input_files": [],
+      "output_mode": "file",
+      "timeout_seconds": 30,
+      "instruction_limit": 100000000,
+      "work": {
+        "units": 1000000,
+        "unit": "iterations"
+      },
+      "reference": {
+        "id": "compute-u64",
+        "kind": "apple_silicon",
+        "host_id": "macos-15-arm64-47654418934-1",
+        "program_sha256": "19d8cc6976221c06aaa510b685f2b376eedb79b5abcfecf637f627dc776e62e7",
+        "stdout": {
+          "path": "references/compute-u64/stdout",
+          "sha256": "64581cfdb47707529b2ad93474982fcbb4a8aae6132488693e1930b44a573f70",
+          "size_bytes": 17
+        },
+        "stderr": {
+          "path": "references/compute-u64/stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size_bytes": 0
+        },
+        "exit_status": 0,
+        "path_substitutions": []
+      },
+      "native_jq_args": null
+    },
+    {
+      "id": "compute-branches",
+      "category": "compute",
+      "program": {
+        "id": "compute_u64",
+        "release": "windows-suite-v1",
+        "source_revision": "8162b84038940747401b44ebdad48dfc3aebe4dc",
+        "guest_binary": {
+          "path": "fixtures/compute_u64",
+          "sha256": "19d8cc6976221c06aaa510b685f2b376eedb79b5abcfecf637f627dc776e62e7",
+          "size_bytes": 33480
+        },
+        "native_windows_binary": null,
+        "build_identity": "Apple clang version 17.0.0 (clang-1700.0.13.5)\nTarget: arm64-apple-darwin24.6.0\nThread model: posix\nInstalledDir: /Applications/Xcode_16.4.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin; -arch arm64 -O2 -fno-stack-protector -Wl,-fixup_chains"
+      },
+      "args": [
+        "1000000",
+        "branches"
+      ],
+      "cwd": ".",
+      "env": {
+        "LC_ALL": "C",
+        "LANG": "C",
+        "TZ": "UTC",
+        "NO_COLOR": "1",
+        "TERM": "dumb"
+      },
+      "stdin": null,
+      "input_files": [],
+      "output_mode": "file",
+      "timeout_seconds": 30,
+      "instruction_limit": 100000000,
+      "work": {
+        "units": 1000000,
+        "unit": "iterations"
+      },
+      "reference": {
+        "id": "compute-branches",
+        "kind": "apple_silicon",
+        "host_id": "macos-15-arm64-47654418934-1",
+        "program_sha256": "19d8cc6976221c06aaa510b685f2b376eedb79b5abcfecf637f627dc776e62e7",
+        "stdout": {
+          "path": "references/compute-branches/stdout",
+          "sha256": "903174320e1a60c011d2e4de78185a41c1d8d2966e9a7c51df46b336f5c8b6ab",
+          "size_bytes": 17
+        },
+        "stderr": {
+          "path": "references/compute-branches/stderr",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "size_bytes": 0
+        },
+        "exit_status": 0,
+        "path_substitutions": []
+      },
+      "native_jq_args": null
+    }
+  ],
+  "calibration_evidence": [
+    {
+      "path": "manifest.calibration/calibration.json",
+      "sha256": "8c23a31ab8a12ffe64626c337ab00c14a78237b38cf35c43d93a5a0a2e5ffab8",
+      "size_bytes": 13841
+    },
+    {
+      "path": "manifest.calibration/captures/jq-version/0-control.stdout",
+      "sha256": "54331197baf50da2a8a20c930db4125b07765eb93c0c441930bd5bd53421ea62",
+      "size_bytes": 9
+    },
+    {
+      "path": "manifest.calibration/captures/jq-version/0-control.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    {
+      "path": "manifest.calibration/captures/jq-version/1-native_jq.stdout",
+      "sha256": "54331197baf50da2a8a20c930db4125b07765eb93c0c441930bd5bd53421ea62",
+      "size_bytes": 9
+    },
+    {
+      "path": "manifest.calibration/captures/jq-version/1-native_jq.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    {
+      "path": "manifest.calibration/captures/jq-stdin/0-control.stdout",
+      "sha256": "dd5838a138222bc239e3028908704ce0a2e9a4812258735d89acab06a6a98268",
+      "size_bytes": 6817
+    },
+    {
+      "path": "manifest.calibration/captures/jq-stdin/0-control.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    {
+      "path": "manifest.calibration/captures/jq-stdin/1-native_jq.stdout",
+      "sha256": "dd5838a138222bc239e3028908704ce0a2e9a4812258735d89acab06a6a98268",
+      "size_bytes": 6817
+    },
+    {
+      "path": "manifest.calibration/captures/jq-stdin/1-native_jq.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    {
+      "path": "manifest.calibration/captures/jq-file/0-control.stdout",
+      "sha256": "229626b12c46dbf90fb0758cf919b9fb5abed1f19437ba1939eea7d744ac9634",
+      "size_bytes": 6927
+    },
+    {
+      "path": "manifest.calibration/captures/jq-file/0-control.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    {
+      "path": "manifest.calibration/captures/jq-file/1-native_jq.stdout",
+      "sha256": "229626b12c46dbf90fb0758cf919b9fb5abed1f19437ba1939eea7d744ac9634",
+      "size_bytes": 6927
+    },
+    {
+      "path": "manifest.calibration/captures/jq-file/1-native_jq.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    {
+      "path": "manifest.calibration/captures/alloc-churn/0-control.stdout",
+      "sha256": "0834f95516e0c8be9997372ac0495ab5f7ae892e8bbdfec3dcfd8101f847c11c",
+      "size_bytes": 7
+    },
+    {
+      "path": "manifest.calibration/captures/alloc-churn/0-control.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    {
+      "path": "manifest.calibration/captures/alloc-resize/0-control.stdout",
+      "sha256": "d39bd2181876324d67c967228eef203794a5bf3332cf268eb4edf264f3062d60",
+      "size_bytes": 6
+    },
+    {
+      "path": "manifest.calibration/captures/alloc-resize/0-control.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    {
+      "path": "manifest.calibration/captures/compute-u64/0-control.stdout",
+      "sha256": "64581cfdb47707529b2ad93474982fcbb4a8aae6132488693e1930b44a573f70",
+      "size_bytes": 17
+    },
+    {
+      "path": "manifest.calibration/captures/compute-u64/0-control.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    {
+      "path": "manifest.calibration/captures/compute-branches/0-control.stdout",
+      "sha256": "903174320e1a60c011d2e4de78185a41c1d8d2966e9a7c51df46b336f5c8b6ab",
+      "size_bytes": 17
+    },
+    {
+      "path": "manifest.calibration/captures/compute-branches/0-control.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    }
+  ],
+  "sample_policy": {
+    "warmups_per_role": 6,
+    "samples_per_role": 40
+  }
+}

@@ -1,0 +1,394 @@
+{
+  "schema_version": 1,
+  "draft_sha256": "9a3316b1a01c8846dfb252311bc1b5792dece181e487edf193a3ac9ec0c5f8b9",
+  "host": {
+    "id": "LAPTOP-IV83A7TR",
+    "platform": "Windows",
+    "architecture": "AMD64",
+    "os_build": "10.0.26300",
+    "cpu": "Intel64 Family 6 Model 154 Stepping 4, GenuineIntel",
+    "logical_cpus": 12,
+    "ram_bytes": 17179869184,
+    "environment": {
+      "cwd_root": "C:\\Users\\ExpertBook\\workspace\\Recarve\\target\\windows-runtime\\inputs",
+      "jq-version:SystemRoot": "C:\\WINDOWS",
+      "jq-version:WINDIR": "C:\\WINDOWS",
+      "jq-version:TEMP": "C:\\Users\\EXPERT~1\\AppData\\Local\\Temp",
+      "jq-version:TMP": "C:\\Users\\EXPERT~1\\AppData\\Local\\Temp",
+      "jq-version:LC_ALL": "C",
+      "jq-version:LANG": "C",
+      "jq-version:TZ": "UTC",
+      "jq-version:NO_COLOR": "1",
+      "jq-version:TERM": "dumb",
+      "jq-stdin:SystemRoot": "C:\\WINDOWS",
+      "jq-stdin:WINDIR": "C:\\WINDOWS",
+      "jq-stdin:TEMP": "C:\\Users\\EXPERT~1\\AppData\\Local\\Temp",
+      "jq-stdin:TMP": "C:\\Users\\EXPERT~1\\AppData\\Local\\Temp",
+      "jq-stdin:LC_ALL": "C",
+      "jq-stdin:LANG": "C",
+      "jq-stdin:TZ": "UTC",
+      "jq-stdin:NO_COLOR": "1",
+      "jq-stdin:TERM": "dumb",
+      "jq-file:SystemRoot": "C:\\WINDOWS",
+      "jq-file:WINDIR": "C:\\WINDOWS",
+      "jq-file:TEMP": "C:\\Users\\EXPERT~1\\AppData\\Local\\Temp",
+      "jq-file:TMP": "C:\\Users\\EXPERT~1\\AppData\\Local\\Temp",
+      "jq-file:LC_ALL": "C",
+      "jq-file:LANG": "C",
+      "jq-file:TZ": "UTC",
+      "jq-file:NO_COLOR": "1",
+      "jq-file:TERM": "dumb",
+      "alloc-churn:SystemRoot": "C:\\WINDOWS",
+      "alloc-churn:WINDIR": "C:\\WINDOWS",
+      "alloc-churn:TEMP": "C:\\Users\\EXPERT~1\\AppData\\Local\\Temp",
+      "alloc-churn:TMP": "C:\\Users\\EXPERT~1\\AppData\\Local\\Temp",
+      "alloc-churn:LC_ALL": "C",
+      "alloc-churn:LANG": "C",
+      "alloc-churn:TZ": "UTC",
+      "alloc-churn:NO_COLOR": "1",
+      "alloc-churn:TERM": "dumb",
+      "alloc-resize:SystemRoot": "C:\\WINDOWS",
+      "alloc-resize:WINDIR": "C:\\WINDOWS",
+      "alloc-resize:TEMP": "C:\\Users\\EXPERT~1\\AppData\\Local\\Temp",
+      "alloc-resize:TMP": "C:\\Users\\EXPERT~1\\AppData\\Local\\Temp",
+      "alloc-resize:LC_ALL": "C",
+      "alloc-resize:LANG": "C",
+      "alloc-resize:TZ": "UTC",
+      "alloc-resize:NO_COLOR": "1",
+      "alloc-resize:TERM": "dumb",
+      "compute-u64:SystemRoot": "C:\\WINDOWS",
+      "compute-u64:WINDIR": "C:\\WINDOWS",
+      "compute-u64:TEMP": "C:\\Users\\EXPERT~1\\AppData\\Local\\Temp",
+      "compute-u64:TMP": "C:\\Users\\EXPERT~1\\AppData\\Local\\Temp",
+      "compute-u64:LC_ALL": "C",
+      "compute-u64:LANG": "C",
+      "compute-u64:TZ": "UTC",
+      "compute-u64:NO_COLOR": "1",
+      "compute-u64:TERM": "dumb",
+      "compute-branches:SystemRoot": "C:\\WINDOWS",
+      "compute-branches:WINDIR": "C:\\WINDOWS",
+      "compute-branches:TEMP": "C:\\Users\\EXPERT~1\\AppData\\Local\\Temp",
+      "compute-branches:TMP": "C:\\Users\\EXPERT~1\\AppData\\Local\\Temp",
+      "compute-branches:LC_ALL": "C",
+      "compute-branches:LANG": "C",
+      "compute-branches:TZ": "UTC",
+      "compute-branches:NO_COLOR": "1",
+      "compute-branches:TERM": "dumb"
+    },
+    "conditions": "Prepared inputs and binaries; first invocation observed; caches not flushed; Local Windows workstation. Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced). Both batches back to back. Six warmups and 40 measured observations per role as frozen before this attempt.",
+    "clock_resolution_ns": 100
+  },
+  "builds": [
+    {
+      "role": "control",
+      "source_revision": "918be47e80a46d24c0d1414d5da8dbdeac58cc53",
+      "binary_sha256": "a8b0e4bbcec7fda52bd06e1525e2118e67d8aa2bf901bbb64cf136d8414207a5",
+      "lockfile_sha256": "4fe60b3a86b13e7e904ca1c9011fe670cfe23d614f190161af51f4406cab4c5e",
+      "unicorn_vendor_tree": "b92ad70316f5e59cc1047cde4c1a98a78ef93510",
+      "toolchain": {
+        "rust": "rustc 1.90.0 (1159e78c4 2025-09-14)\nbinary: rustc\ncommit-hash: 1159e78c4747b02ef996e55082b704c09b970588\ncommit-date: 2025-09-14\nhost: x86_64-pc-windows-msvc\nrelease: 1.90.0\nLLVM version: 20.1.8",
+        "cargo": "cargo 1.90.0 (840b83a10 2025-07-30)",
+        "compiler": "Microsoft (R) C/C++ Optimizing Compiler Version 19.29.30159 for x64",
+        "cmake": "4.5.0 (runner image inventory)",
+        "libclang": "LLVM 20.1.8 (runner image inventory)",
+        "runner_image": "20261129.326.1",
+        "runner_inventory": "https://github.com/actions/runner-images/blob/win25-vs2026/20261129.326/images/windows/Windows2025-VS2026-Readme.md",
+        "build_run": "https://github.com/baobaoit/Recarve/actions/runs/47648033191"
+      },
+      "build_command": "cargo build --release --locked"
+    },
+    {
+      "role": "native_jq",
+      "source_revision": "4467af7068b1bcd7f882defff6e7ea674c5357f4",
+      "binary_sha256": "23cb60a1354eed6bcc8d9b9735e8c7b388cd1fdcb75726b93bc299ef22dd9334",
+      "lockfile_sha256": null,
+      "unicorn_vendor_tree": null,
+      "toolchain": {
+        "release": "1.8.1"
+      },
+      "build_command": null
+    }
+  ],
+  "status": "pass",
+  "cases": [
+    {
+      "case_id": "jq-version",
+      "samples": [
+        {
+          "case_id": "jq-version",
+          "role": "control",
+          "phase": "initial",
+          "round": 0,
+          "sequence": 0,
+          "execution": "exited",
+          "correctness": "pass",
+          "duration_ns": 15935300,
+          "peak_memory_bytes": 75612160,
+          "exit_status": 0,
+          "stdout": {
+            "path": "captures/jq-version/0-control.stdout",
+            "sha256": "54331197baf50da2a8a20c930db4125b07765eb93c0c441930bd5bd53421ea62",
+            "size_bytes": 9
+          },
+          "stderr": {
+            "path": "captures/jq-version/0-control.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "size_bytes": 0
+          },
+          "reason": null
+        },
+        {
+          "case_id": "jq-version",
+          "role": "native_jq",
+          "phase": "initial",
+          "round": 0,
+          "sequence": 1,
+          "execution": "exited",
+          "correctness": "pass",
+          "duration_ns": 10144500,
+          "peak_memory_bytes": 868352,
+          "exit_status": 0,
+          "stdout": {
+            "path": "captures/jq-version/1-native_jq.stdout",
+            "sha256": "54331197baf50da2a8a20c930db4125b07765eb93c0c441930bd5bd53421ea62",
+            "size_bytes": 9
+          },
+          "stderr": {
+            "path": "captures/jq-version/1-native_jq.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "size_bytes": 0
+          },
+          "reason": null
+        }
+      ],
+      "reasons": [],
+      "status": "pass"
+    },
+    {
+      "case_id": "jq-stdin",
+      "samples": [
+        {
+          "case_id": "jq-stdin",
+          "role": "control",
+          "phase": "initial",
+          "round": 0,
+          "sequence": 0,
+          "execution": "exited",
+          "correctness": "pass",
+          "duration_ns": 250317300,
+          "peak_memory_bytes": 80420864,
+          "exit_status": 0,
+          "stdout": {
+            "path": "captures/jq-stdin/0-control.stdout",
+            "sha256": "dd5838a138222bc239e3028908704ce0a2e9a4812258735d89acab06a6a98268",
+            "size_bytes": 6817
+          },
+          "stderr": {
+            "path": "captures/jq-stdin/0-control.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "size_bytes": 0
+          },
+          "reason": null
+        },
+        {
+          "case_id": "jq-stdin",
+          "role": "native_jq",
+          "phase": "initial",
+          "round": 0,
+          "sequence": 1,
+          "execution": "exited",
+          "correctness": "pass",
+          "duration_ns": 14289600,
+          "peak_memory_bytes": 1630208,
+          "exit_status": 0,
+          "stdout": {
+            "path": "captures/jq-stdin/1-native_jq.stdout",
+            "sha256": "dd5838a138222bc239e3028908704ce0a2e9a4812258735d89acab06a6a98268",
+            "size_bytes": 6817
+          },
+          "stderr": {
+            "path": "captures/jq-stdin/1-native_jq.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "size_bytes": 0
+          },
+          "reason": null
+        }
+      ],
+      "reasons": [],
+      "status": "pass"
+    },
+    {
+      "case_id": "jq-file",
+      "samples": [
+        {
+          "case_id": "jq-file",
+          "role": "control",
+          "phase": "initial",
+          "round": 0,
+          "sequence": 0,
+          "execution": "exited",
+          "correctness": "pass",
+          "duration_ns": 245488900,
+          "peak_memory_bytes": 80429056,
+          "exit_status": 0,
+          "stdout": {
+            "path": "captures/jq-file/0-control.stdout",
+            "sha256": "229626b12c46dbf90fb0758cf919b9fb5abed1f19437ba1939eea7d744ac9634",
+            "size_bytes": 6927
+          },
+          "stderr": {
+            "path": "captures/jq-file/0-control.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "size_bytes": 0
+          },
+          "reason": null
+        },
+        {
+          "case_id": "jq-file",
+          "role": "native_jq",
+          "phase": "initial",
+          "round": 0,
+          "sequence": 1,
+          "execution": "exited",
+          "correctness": "pass",
+          "duration_ns": 13260200,
+          "peak_memory_bytes": 1626112,
+          "exit_status": 0,
+          "stdout": {
+            "path": "captures/jq-file/1-native_jq.stdout",
+            "sha256": "229626b12c46dbf90fb0758cf919b9fb5abed1f19437ba1939eea7d744ac9634",
+            "size_bytes": 6927
+          },
+          "stderr": {
+            "path": "captures/jq-file/1-native_jq.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "size_bytes": 0
+          },
+          "reason": null
+        }
+      ],
+      "reasons": [],
+      "status": "pass"
+    },
+    {
+      "case_id": "alloc-churn",
+      "samples": [
+        {
+          "case_id": "alloc-churn",
+          "role": "control",
+          "phase": "initial",
+          "round": 0,
+          "sequence": 0,
+          "execution": "exited",
+          "correctness": "pass",
+          "duration_ns": 25084900,
+          "peak_memory_bytes": 73916416,
+          "exit_status": 0,
+          "stdout": {
+            "path": "captures/alloc-churn/0-control.stdout",
+            "sha256": "0834f95516e0c8be9997372ac0495ab5f7ae892e8bbdfec3dcfd8101f847c11c",
+            "size_bytes": 7
+          },
+          "stderr": {
+            "path": "captures/alloc-churn/0-control.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "size_bytes": 0
+          },
+          "reason": null
+        }
+      ],
+      "reasons": [],
+      "status": "pass"
+    },
+    {
+      "case_id": "alloc-resize",
+      "samples": [
+        {
+          "case_id": "alloc-resize",
+          "role": "control",
+          "phase": "initial",
+          "round": 0,
+          "sequence": 0,
+          "execution": "exited",
+          "correctness": "pass",
+          "duration_ns": 22188900,
+          "peak_memory_bytes": 73940992,
+          "exit_status": 0,
+          "stdout": {
+            "path": "captures/alloc-resize/0-control.stdout",
+            "sha256": "d39bd2181876324d67c967228eef203794a5bf3332cf268eb4edf264f3062d60",
+            "size_bytes": 6
+          },
+          "stderr": {
+            "path": "captures/alloc-resize/0-control.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "size_bytes": 0
+          },
+          "reason": null
+        }
+      ],
+      "reasons": [],
+      "status": "pass"
+    },
+    {
+      "case_id": "compute-u64",
+      "samples": [
+        {
+          "case_id": "compute-u64",
+          "role": "control",
+          "phase": "initial",
+          "round": 0,
+          "sequence": 0,
+          "execution": "exited",
+          "correctness": "pass",
+          "duration_ns": 22733100,
+          "peak_memory_bytes": 6565888,
+          "exit_status": 0,
+          "stdout": {
+            "path": "captures/compute-u64/0-control.stdout",
+            "sha256": "64581cfdb47707529b2ad93474982fcbb4a8aae6132488693e1930b44a573f70",
+            "size_bytes": 17
+          },
+          "stderr": {
+            "path": "captures/compute-u64/0-control.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "size_bytes": 0
+          },
+          "reason": null
+        }
+      ],
+      "reasons": [],
+      "status": "pass"
+    },
+    {
+      "case_id": "compute-branches",
+      "samples": [
+        {
+          "case_id": "compute-branches",
+          "role": "control",
+          "phase": "initial",
+          "round": 0,
+          "sequence": 0,
+          "execution": "exited",
+          "correctness": "pass",
+          "duration_ns": 52884700,
+          "peak_memory_bytes": 6586368,
+          "exit_status": 0,
+          "stdout": {
+            "path": "captures/compute-branches/0-control.stdout",
+            "sha256": "903174320e1a60c011d2e4de78185a41c1d8d2966e9a7c51df46b336f5c8b6ab",
+            "size_bytes": 17
+          },
+          "stderr": {
+            "path": "captures/compute-branches/0-control.stderr",
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "size_bytes": 0
+          },
+          "reason": null
+        }
+      ],
+      "reasons": [],
+      "status": "pass"
+    }
+  ]
+}
