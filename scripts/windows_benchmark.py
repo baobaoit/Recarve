@@ -196,7 +196,7 @@ def prepare_cases(cases, inputs, assets):
         for entry in array(case, "input_files"):
             verify_artifact(inputs, entry)
         env = object_record(case.get("env"), "environment")
-        blocked = {"RECARVE_INSTRUCTION_LIMIT", "RECARVE_BRIDGE_PROFILE"}
+        blocked = {"RECARVE_INSTRUCTION_LIMIT", "RECARVE_BRIDGE_PROFILE", "RECARVE_TCG_TRACE"}
         if any(not isinstance(value, str) or name.upper() in blocked
                or name.upper().startswith("RECARVE_DIAGNOSTICS_") or "=" in name or not name
                for name, value in env.items()):

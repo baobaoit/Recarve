@@ -1,0 +1,53 @@
+--- a/vendor/unicorn-engine-sys-2.1.5/qemu/accel/tcg/translate-all.c
++++ b/vendor/unicorn-engine-sys-2.1.5/qemu/accel/tcg/translate-all.c
+@@ -1343,6 +1343,25 @@
+ }
+ #endif
+
++/* Diagnostic build only. These samples never contribute to acceptance timings. */
++static void recarve_trace_tcg(TCGContext *ctx, const char *event,
++                              uint64_t pc, uint32_t flags, uint32_t cflags)
++{
++#ifdef _WIN32
++    const wchar_t *path = _wgetenv(L"RECARVE_TCG_TRACE");
++    FILE *trace = path && *path ? _wfopen(path, L"ab") : NULL;
++#else
++    const char *path = getenv("RECARVE_TCG_TRACE");
++    FILE *trace = path && *path ? fopen(path, "ab") : NULL;
++#endif
++    if (trace) {
++        fprintf(trace, "%s,%" PRIx64 ",%" PRIx32 ",%" PRIx32 ",%zu,%zu,%u\n",
++                event, pc, flags, cflags, tcg_code_size(ctx),
++                ctx->code_gen_buffer_size, ctx->tb_ctx.tb_flush_count);
++        fclose(trace);
++    }
++}
++
+ /* flush all the translation blocks */
+ static void do_tb_flush(CPUState *cpu, run_on_cpu_data tb_flush_count)
+ {
+@@ -1353,6 +1372,8 @@
+     if (cpu->uc->tcg_ctx->tb_ctx.tb_flush_count != tb_flush_count.host_int) {
+         goto done;
+     }
++
++    recarve_trace_tcg(cpu->uc->tcg_ctx, "flush", 0, 0, 0);
+
+ #if 0
+     if (DEBUG_TB_FLUSH_GATE) {
+@@ -1733,6 +1754,7 @@
+  buffer_overflow:
+     tb = tcg_tb_alloc(tcg_ctx);
+     if (unlikely(!tb)) {
++        recarve_trace_tcg(tcg_ctx, "pressure", pc, flags, cflags);
+         /* flush must be done */
+         tb_flush(cpu);
+         mmap_unlock();
+@@ -1848,6 +1870,7 @@
+      * No explicit memory barrier is required -- tb_link_page() makes the
+      * TB visible in a consistent state.
+      */
++    recarve_trace_tcg(tcg_ctx, "translate", pc, flags, cflags);
+     existing_tb = tb_link_page(cpu->uc, tb, phys_pc, phys_page2);
+     /* if the TB already exists, discard what we just translated */
+     if (unlikely(existing_tb != tb)) {
