@@ -284,7 +284,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
     cpu.mem_map(WRITE_ADDRESS, PAGE_SIZE, Prot::READ | Prot::WRITE)
         .map_err(unicorn_error)?;
-    let bridges: [(u64, Bridge); 82] = [
+    let bridges: &[(u64, Bridge)] = &[
         (OPEN_ADDRESS, crate::files::open),
         (FOPEN_ADDRESS, crate::files::fopen),
         (FDOPEN_ADDRESS, crate::files::fdopen),
@@ -372,7 +372,7 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
         (ABORT_ADDRESS, process::abort),
         (ERRNO_ADDRESS, errno::address),
     ];
-    for (address, bridge) in bridges {
+    for &(address, bridge) in bridges {
         install_bridge(cpu, address, bridge)?;
     }
     install_qsort_return(cpu)?;

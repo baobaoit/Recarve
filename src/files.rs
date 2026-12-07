@@ -29,7 +29,7 @@ pub(crate) struct Files {
 pub(crate) struct InputFile {
     reader: BufReader<File>,
     access: OpenRequest,
-    stream: bool,
+    stream: Option<OpenRequest>,
     pub eof: bool,
     pub error: bool,
 }
@@ -43,7 +43,7 @@ impl Files {
             InputFile {
                 reader: BufReader::new(file),
                 access,
-                stream: false,
+                stream: None,
                 eof: false,
                 error: false,
             },
@@ -56,7 +56,7 @@ impl Files {
         self.descriptors
             .get(&descriptor)?
             .stream
-            .then_some(descriptor)
+            .map(|_| descriptor)
     }
 
     pub fn stream(&self, handle: u64) -> Option<&InputFile> {
@@ -76,7 +76,7 @@ impl Files {
         {
             return None;
         }
-        file.stream = true;
+        file.stream = Some(mode);
         Some(STREAM_BASE + u64::from(descriptor))
     }
 
@@ -114,7 +114,7 @@ impl Files {
 impl InputFile {
     pub fn read_stdio(&mut self, bytes: &mut [u8]) -> (usize, Option<i32>) {
         diagnostic_scope!("host_io.stream_read", "host_io");
-        if !self.access.read {
+        if !self.stream.is_some_and(|mode| mode.read) {
             self.error = true;
             return (0, Some(errno::EBADF));
         }
@@ -141,7 +141,7 @@ impl InputFile {
     }
 
     pub fn write_stdio(&mut self, bytes: &[u8]) -> (usize, Option<i32>) {
-        if !self.access.write {
+        if !self.stream.is_some_and(|mode| mode.write) {
             self.error = true;
             return (0, Some(errno::EBADF));
         }
