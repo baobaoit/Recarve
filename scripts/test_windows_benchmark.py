@@ -7,11 +7,32 @@ import unittest
 from unittest.mock import patch
 
 from benchmark_process import ProcessSample
-from windows_benchmark import METRIC, freeze, manifest_id, rounds, run_sample, sample_passes
+from windows_benchmark import METRIC, freeze, manifest_id, rounds, run_sample, sample_passes, write_json
 from windows_evidence import EvidenceError, artifact
 
 
 class BenchmarkContractTests(unittest.TestCase):
+    def test_report_replacement_retries_a_windows_sharing_violation(self):
+        with TemporaryDirectory() as temporary:
+            report = Path(temporary) / "batch.json"
+            report.write_text('{"samples": []}', encoding="utf-8")
+            replace = Path.replace
+            blocked = PermissionError("reader still holds the report")
+            blocked.winerror = 5
+            calls = []
+
+            def replace_after_reader_closes(source, destination):
+                calls.append(destination)
+                if len(calls) == 1:
+                    raise blocked
+                return replace(source, destination)
+
+            with patch.object(Path, "replace", replace_after_reader_closes):
+                write_json(report, {"samples": [1]})
+
+            self.assertEqual(calls, [report, report])
+            self.assertEqual(json.loads(report.read_text(encoding="utf-8")), {"samples": [1]})
+
     def test_manifest_identity_excludes_its_own_hash_but_covers_case_limits(self):
         draft = {"manifest_id": None, "cases": [{"instruction_limit": 20}]}
         expected = manifest_id(draft)

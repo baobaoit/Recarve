@@ -32,7 +32,15 @@ def write_json(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     temporary.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8", newline="\n")
-    temporary.replace(path)
+    # A Windows reader can briefly hold the existing report without delete sharing.
+    for attempt in range(6):
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError as error:
+            if attempt == 5 or getattr(error, "winerror", None) not in (5, 32):
+                raise
+            time.sleep(0.05 * (attempt + 1))
 
 
 def manifest_id(manifest):
