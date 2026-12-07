@@ -94,6 +94,13 @@ unsafe extern "system" {
         ea_len: u32,
     ) -> i32;
     fn RtlNtStatusToDosError(status: i32) -> u32;
+    fn NtSetInformationFile(
+        file: RawHandle,
+        status: *mut IoStatusBlock,
+        information: *const c_void,
+        length: u32,
+        class: u32,
+    ) -> i32;
 }
 
 pub(crate) struct WindowsRoot {
@@ -132,7 +139,7 @@ impl WindowsRoot {
             ));
         }
         let anchor = OpenOptions::new()
-            .access_mode(0)
+            .access_mode(FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
             .share_mode(SHARE_READ_WRITE)
             .custom_flags(OPEN_DIRECTORY)
             .open(path)?;
@@ -333,7 +340,8 @@ impl WindowsRoot {
     pub(super) fn rename(&self, source: &Path, dest: &Path) -> io::Result<()> {
         let source = self.verified_parent(source)?;
         let dest = self.verified_parent(dest)?;
-        rename_entry(&source.open_entry()?, &dest)
+        let same_parent = final_path(source.directory())? == final_path(dest.directory())?;
+        rename_entry(&source.open_entry()?, &dest, same_parent)
     }
 }
 
@@ -429,7 +437,7 @@ fn open_relative(
     Ok(unsafe { File::from_raw_handle(handle) })
 }
 
-fn rename_entry(file: &File, dest: &VerifiedParent<'_>) -> io::Result<()> {
+fn rename_entry(file: &File, dest: &VerifiedParent<'_>, same_parent: bool) -> io::Result<()> {
     let name: Vec<u16> = dest.leaf.encode_wide().collect();
     let length = name
         .len()
@@ -440,10 +448,18 @@ fn rename_entry(file: &File, dest: &VerifiedParent<'_>) -> io::Result<()> {
     let info = storage.as_mut_ptr().cast::<FileRenameInformation>();
     // The aligned buffer holds the fixed header and the complete UTF-16 name.
     // The entry and destination directory handles remain live through the call.
-    let ok = unsafe {
+    let mut status = IoStatusBlock {
+        status_or_pointer: 0,
+        information: 0,
+    };
+    let result = unsafe {
         info.write(FileRenameInformation {
             replace: 1,
-            parent: dest.directory().as_raw_handle(),
+            parent: if same_parent {
+                std::ptr::null_mut()
+            } else {
+                dest.directory().as_raw_handle()
+            },
             name_bytes: u32::try_from(length).map_err(|_| io::ErrorKind::InvalidInput)?,
             name: [0],
         });
@@ -452,10 +468,19 @@ fn rename_entry(file: &File, dest: &VerifiedParent<'_>) -> io::Result<()> {
             std::ptr::addr_of_mut!((*info).name).cast::<u16>(),
             name.len(),
         );
-        SetFileInformationByHandle(file.as_raw_handle(), 3, info.cast(), size as u32)
+        NtSetInformationFile(
+            file.as_raw_handle(),
+            &mut status,
+            info.cast(),
+            size as u32,
+            10,
+        )
     };
-    if ok == 0 {
-        Err(io::Error::last_os_error())
+    if result < 0 {
+        // Conversion accepts every NTSTATUS value.
+        Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(result) } as i32,
+        ))
     } else {
         Ok(())
     }

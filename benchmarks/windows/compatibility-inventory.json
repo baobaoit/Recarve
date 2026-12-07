@@ -23,8 +23,8 @@
     },
     {
       "path": "scripts/windows_resource_replay.py",
-      "sha256": "87dc7086c3e2d55a6d5d79573335314ab1f7e77a9ca28882857d82643a9826ae",
-      "size_bytes": 9824
+      "sha256": "2dd406c61e6a57add2a4c65d9882025e86be7102485f4cd0152149424a6224f8",
+      "size_bytes": 10787
     }
   ],
   "entries": [
@@ -978,6 +978,30 @@
       "host": "windows",
       "reference_id": "resource-jq-mapped-gap",
       "baseline_expectation": "failed",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-outside-truncate",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-outside-truncate",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-rename-over-link",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-rename-replace",
+      "baseline_expectation": "not_required",
+      "candidate_expectation": "pass"
+    },
+    {
+      "id": "resource-rename-cross-parent",
+      "suite": "windows_resource",
+      "host": "windows",
+      "reference_id": "resource-rename-replace",
+      "baseline_expectation": "not_required",
       "candidate_expectation": "pass"
     }
   ]

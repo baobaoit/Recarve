@@ -22,6 +22,7 @@ MUTATION_CASES = (
 WINDOWS_CASES = (
     "streams-merged", "outside-file", "outside-parent", "mixed-in-forward",
     "mixed-in-reverse", "mixed-out-forward", "mixed-out-reverse",
+    "outside-truncate", "rename-over-link", "rename-cross-parent",
 )
 JQ_GAP = "resource-jq-mapped-gap"
 
@@ -68,12 +69,27 @@ def scenario(key, workspace):
         return ("rename", "/source.txt", "/dest.txt"), {
             "root/source.txt": None, "root/dest.txt": b"source",
         }, None
+    if key in ("rename-over-link", "rename-cross-parent"):
+        put(root, "source.txt", b"source")
+        checked = {"root/source.txt": None}
+        if key == "rename-over-link":
+            target = outside / "protected.txt"
+            put(outside, target.name, b"protected")
+            (root / "dest.txt").symlink_to(target)
+            checked["outside/protected.txt"] = b"protected"
+            dest = "dest.txt"
+        else:
+            (root / "subdir").mkdir()
+            dest = "subdir/dest.txt"
+            put(root, dest, b"destination")
+        checked[f"root/{dest}"] = b"source"
+        return ("rename", "/source.txt", f"/{dest}"), checked, None
     if key == "rename-link":
         (root / "dangling").symlink_to("missing.txt")
         return ("rename", "/dangling", "/renamed"), {
             "root/dangling": None, "root/renamed": ("link", "missing.txt"),
         }, None
-    if key in ("unlink-link", "outside-file", "outside-parent"):
+    if key in ("unlink-link", "outside-file", "outside-parent", "outside-truncate"):
         target = outside / "protected.txt"
         put(outside, target.name, b"protected")
         checked = {"outside/protected.txt": b"protected"}
@@ -83,6 +99,8 @@ def scenario(key, workspace):
         (root / "linked").symlink_to(target)
         if key == "outside-file":
             return ("open-result", "/linked"), checked, b"open=0 errno=13\n"
+        if key == "outside-truncate":
+            return ("truncate-result", "/linked"), checked, b"truncate=-1 errno=13\n"
         checked["root/linked"] = None
         return ("unlink", "/linked"), checked, None
     inside = key.startswith("mixed-in")
@@ -130,7 +148,8 @@ def replay(args):
             argv, expected_state, expected_stdout = scenario(key, tree)
             read = key in READ_CASES or key in ("streams-merged", "outside-file", "outside-parent")
             fixture = args.assets / "fixtures" / ("resource_read" if read else "resource_mutation")
-            native_case = "rename-replace" if key.startswith("mixed-in") else key
+            native_case = ("rename-replace" if key.startswith("mixed-in")
+                           or key in ("rename-over-link", "rename-cross-parent") else key)
             if key == "streams-merged":
                 expected_stdout = b"stdout one\nstderr one\nstdout two\n"
             elif expected_stdout is None:
