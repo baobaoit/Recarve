@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File, Metadata},
+    fs::{self, File, Metadata, OpenOptions},
     io,
     path::PathBuf,
 };
@@ -121,13 +121,87 @@ pub(crate) struct ResolvedPath {
     explicit_root: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct OpenRequest {
+    pub read: bool,
+    pub write: bool,
+    pub append: bool,
+    pub create: bool,
+    pub exclusive: bool,
+    pub truncate: bool,
+    pub mode: u32,
+}
+
 impl ResolvedPath {
-    pub(crate) fn open_read(&self) -> io::Result<File> {
+    pub(crate) fn open(&self, request: OpenRequest) -> io::Result<File> {
+        let mut options = OpenOptions::new();
+        options
+            .read(request.read)
+            .write(request.write)
+            .append(request.append);
         #[cfg(windows)]
         if let Some(root) = &self.mapped_root {
-            return root.open_read(&self.host);
+            if request.exclusive {
+                return root.create_file(&self.host, request.read, request.write, request.append);
+            }
+            return match root.open_existing(&self.host, request.read, request.write, request.append)
+            {
+                Ok(file) => {
+                    if request.truncate {
+                        file.set_len(0)?;
+                    }
+                    Ok(file)
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound && request.create => {
+                    root.create_file(&self.host, request.read, request.write, request.append)
+                }
+                Err(error) => Err(error),
+            };
         }
-        File::open(&self.host)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(request.mode);
+        }
+        #[cfg(not(unix))]
+        let _ = request.mode;
+        options
+            .create(request.create)
+            .create_new(request.exclusive)
+            .truncate(request.truncate)
+            .open(&self.host)
+    }
+
+    pub(crate) fn mkdir(&self, mode: u32) -> io::Result<()> {
+        #[cfg(windows)]
+        if let Some(root) = &self.mapped_root {
+            return root.mkdir(&self.host);
+        }
+        let mut options = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            options.mode(mode);
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        options.create(&self.host)
+    }
+
+    pub(crate) fn unlink(&self) -> io::Result<()> {
+        #[cfg(windows)]
+        if let Some(root) = &self.mapped_root {
+            return root.unlink(&self.host);
+        }
+        fs::remove_file(&self.host)
+    }
+
+    pub(crate) fn rename(&self, dest: &Self) -> io::Result<()> {
+        #[cfg(windows)]
+        if let Some(root) = self.mapped_root.as_ref().or(dest.mapped_root.as_ref()) {
+            return root.rename(&self.host, &dest.host);
+        }
+        fs::rename(&self.host, &dest.host)
     }
 
     pub(crate) fn metadata(&self) -> io::Result<Metadata> {

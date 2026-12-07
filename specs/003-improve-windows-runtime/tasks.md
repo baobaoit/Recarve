@@ -95,7 +95,7 @@ Resource decisions and raw reports are retained under `target/windows-runtime/tr
 
 ### Runtime and replay
 
-- [ ] T031 [US3] Implement `RECARVE_WINDOWS_ROOT` configuration and the shared resolver in `src/path.rs`, `src/executable.rs`, `src/environment.rs` and `src/errno.rs`; handle each contract path form, reverse mapping for guest-visible paths, typed failures and legacy MSYS mode.
+- [X] T031 [US3] Implement `RECARVE_WINDOWS_ROOT` configuration and the shared resolver in `src/path.rs`, `src/executable.rs`, `src/environment.rs` and `src/errno.rs`; handle each contract path form, reverse mapping for guest-visible paths, typed failures and legacy MSYS mode.
 - [ ] T032 [US3] Bind mapped path validation to verified objects or parent directories in `src/path.rs`. Expose safe operations for existing files and creation, rename and deletion, checking both rename endpoints when either is mapped. Validate both parents and named entry locations inside the root, preserve final-link identity for rename and unlink, and prevent redirection by a changed link or path.
 - [ ] T033 [US3] Extend access modes and lifetime in `src/files.rs` and descriptor and stdio dispatch in `src/libsystem.rs`. Implement read and write opens, create, truncate, append, read, write, seek, close and applicable metadata; preserve permissions, offsets, EOF, partial I/O and redirected stream behavior.
 - [ ] T034 [US3] Implement guest mkdir, file rename and unlink in `src/files.rs`, `src/libsystem.rs` and `src/errno.rs` via the verified path operations from T032. Match supported native outcomes, including replacement of a permitted destination link as an entry. Return Darwin `EACCES` for mixed renames that fail containment before either entry changes.

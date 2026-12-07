@@ -74,8 +74,10 @@ pub fn from_io_error(kind: ErrorKind) -> i32 {
         ErrorKind::Interrupted => 4, // EINTR
         ErrorKind::OutOfMemory => ENOMEM,
         ErrorKind::PermissionDenied => EACCES,
-        ErrorKind::NotADirectory => 20, // ENOTDIR
-        ErrorKind::IsADirectory => 21,  // EISDIR
+        ErrorKind::AlreadyExists => 17,  // EEXIST
+        ErrorKind::CrossesDevices => 18, // EXDEV
+        ErrorKind::NotADirectory => 20,  // ENOTDIR
+        ErrorKind::IsADirectory => 21,   // EISDIR
         ErrorKind::InvalidInput => EINVAL,
         ErrorKind::StorageFull => 28, // ENOSPC
         ErrorKind::BrokenPipe => 32,  // EPIPE
