@@ -115,6 +115,8 @@ pub struct RuntimeData {
     pub termination: Option<process::Termination>,
     pub exit_callbacks: Vec<u64>,
     pub heap: heap::Heap,
+    #[cfg(feature = "memory-region-cache-trial")]
+    pub(crate) memory_regions: crate::memory::RegionCache,
     pub threads: crate::threads::ThreadState,
     pub environment: crate::environment::Environment,
     pub(crate) files: crate::files::Files,

@@ -184,6 +184,8 @@ pub(crate) fn allocate(cpu: &mut Unicorn<'_, RuntimeData>, size: u64) -> Result<
         diagnostic_scope!("mapping.heap", "mapping");
         cpu.mem_map(HEAP_START, HEAP_SIZE, Prot::READ | Prot::WRITE)
             .map_err(unicorn_error)?;
+        #[cfg(feature = "memory-region-cache-trial")]
+        cpu.get_data_mut().memory_regions.invalidate();
         cpu.get_data_mut().heap.initialized = true;
     }
     let heap = &mut cpu.get_data_mut().heap;

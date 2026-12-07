@@ -255,6 +255,8 @@ fn call_guest(
     context: &str,
     instruction_limit: usize,
 ) -> Result<Option<Termination>, MachOError> {
+    #[cfg(feature = "memory-region-cache-trial")]
+    cpu.get_data_mut().memory_regions.invalidate();
     cpu.reg_write(RegisterARM64::LR, RETURN_ADDRESS)
         .map_err(unicorn_error)?;
     let outcome = {

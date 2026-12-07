@@ -16,6 +16,7 @@ on:
           - windows-runtime-build
           - windows-runtime-diagnostics
           - windows-runtime-heap-trial
+          - windows-runtime-memory-trial
         default: calibration
       baseline_ref:
         description: Full source SHA of the pre-optimization runtime
@@ -186,6 +187,8 @@ jobs:
             flags+=(--features runtime-diagnostics)
           elif [ "$PERFORMANCE_MODE" = windows-runtime-heap-trial ]; then
             flags+=(--features heap-free-span-trial)
+          elif [ "$PERFORMANCE_MODE" = windows-runtime-memory-trial ]; then
+            flags+=(--features memory-region-cache-trial)
           fi
           cargo build --manifest-path immutable-baseline/Cargo.toml --release --locked --target-dir target/baseline "${flags[@]}"
       - name: Record baseline binary and build metadata
@@ -218,6 +221,8 @@ jobs:
               meta['build_command'] += ['--features','runtime-diagnostics']
           if os.environ['PERFORMANCE_MODE']=='windows-runtime-heap-trial':
               meta['build_command'] += ['--features','heap-free-span-trial']
+          if os.environ['PERFORMANCE_MODE']=='windows-runtime-memory-trial':
+              meta['build_command'] += ['--features','memory-region-cache-trial']
           pathlib.Path('baseline').mkdir(exist_ok=True)
           pathlib.Path('baseline/metadata.json').write_text(json.dumps(meta,indent=2)+'\n',encoding='utf-8')
           destination=pathlib.Path('baseline')/binary.name

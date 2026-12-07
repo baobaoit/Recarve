@@ -9,6 +9,30 @@ use crate::{PAGE_SIZE, libsystem::RuntimeData, unicorn_error};
 const CHUNK: usize = PAGE_SIZE as usize;
 const MAX_RANGE: u64 = 64 * 1024 * 1024;
 
+#[cfg(feature = "memory-region-cache-trial")]
+type RegionSnapshot = std::rc::Rc<[unicorn_engine::unicorn_const::MemRegion]>;
+
+#[cfg(feature = "memory-region-cache-trial")]
+#[derive(Default)]
+pub(crate) struct RegionCache(std::cell::RefCell<Option<RegionSnapshot>>);
+
+#[cfg(feature = "memory-region-cache-trial")]
+impl RegionCache {
+    pub(crate) fn invalidate(&mut self) {
+        *self.0.get_mut() = None;
+    }
+
+    fn snapshot(&self, cpu: &Unicorn<'_, RuntimeData>) -> Result<RegionSnapshot, String> {
+        let mut cache = self.0.borrow_mut();
+        if let Some(snapshot) = cache.as_ref() {
+            return Ok(snapshot.clone());
+        }
+        let snapshot: RegionSnapshot = cpu.mem_regions().map_err(unicorn_error)?.into();
+        *cache = Some(snapshot.clone());
+        Ok(snapshot)
+    }
+}
+
 pub fn string_span(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let input = cpu.reg_read(X0).map_err(unicorn_error)?;
     let accept = cpu.reg_read(X1).map_err(unicorn_error)?;
@@ -135,7 +159,10 @@ pub fn c_string_length(
     limit: u64,
 ) -> Result<u64, String> {
     diagnostic_scope!("guest_memory.scan_string", "guest_memory");
+    #[cfg(not(feature = "memory-region-cache-trial"))]
     let regions = cpu.mem_regions().map_err(unicorn_error)?;
+    #[cfg(feature = "memory-region-cache-trial")]
+    let regions = cpu.get_data().memory_regions.snapshot(cpu)?;
     let mut buffer = [0; CHUNK];
     let mut length = 0;
     while length < limit {
@@ -178,7 +205,10 @@ pub fn validate_buffer(
     let end = address
         .checked_add(count - 1)
         .ok_or("buffer address overflows")?;
+    #[cfg(not(feature = "memory-region-cache-trial"))]
     let regions = cpu.mem_regions().map_err(unicorn_error)?;
+    #[cfg(feature = "memory-region-cache-trial")]
+    let regions = cpu.get_data().memory_regions.snapshot(cpu)?;
     let mut cursor = address;
     loop {
         let region = regions
