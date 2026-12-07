@@ -1878,7 +1878,7 @@ jobs:
           mkdir -p native-windows-assets/fixtures
           git rev-parse HEAD > native-windows-assets/fixtures/source-revision.txt
           clang --version > native-windows-assets/fixtures/compiler.txt
-          for name in alloc_churn alloc_resize compute_u64; do
+          for name in alloc_churn alloc_resize compute_u64 resource_read resource_mutation; do
             optimization=-O0
             if [[ "$name" == compute_u64 ]]; then optimization=-O2; fi
             clang -arch arm64 "$optimization" -fno-stack-protector -Wl,-fixup_chains \
@@ -1900,6 +1900,42 @@ jobs:
           capture alloc-resize-failure alloc_resize failure
           capture compute-u64 compute_u64 1000000
           capture compute-branches compute_u64 1000000 branches
+          resource_root="$(mktemp -d "$RUNNER_TEMP/resource.XXXXXX")"
+          printf 'relative' > "$resource_root/relative.txt"
+          printf 'absolute' > "$resource_root/absolute.txt"
+          printf 'mapped' > "$resource_root/mapped.txt"
+          printf 'unicode' > "$resource_root/café file.txt"
+          printf 'protected' > "$resource_root/protected.txt"
+          chmod 400 "$resource_root/protected.txt"
+          printf 'source' > "$resource_root/source.txt"
+          printf 'destination' > "$resource_root/dest.txt"
+          ln -s missing.txt "$resource_root/dangling"
+          ln -s protected.txt "$resource_root/linked"
+          capture resource-relative resource_read read "${resource_root#"$RUNNER_TEMP/"}"/relative.txt
+          capture resource-drive resource_read read "$resource_root/absolute.txt"
+          capture resource-mapped resource_read read "$resource_root/mapped.txt"
+          capture resource-unicode resource_read read "$resource_root/café file.txt"
+          capture resource-missing resource_read open-result "$resource_root/missing.txt"
+          capture resource-streams resource_read streams
+          capture resource-write resource_mutation write "$resource_root/created.txt"
+          test "$(cat "$resource_root/created.txt")" = new
+          capture resource-denied resource_mutation truncate-result "$resource_root/protected.txt"
+          test "$(cat "$resource_root/protected.txt")" = protected
+          capture resource-mkdir resource_mutation mkdir "$resource_root/new-dir"
+          test -d "$resource_root/new-dir"
+          capture resource-mkdir-existing resource_mutation mkdir "$resource_root/new-dir"
+          capture resource-mkdir-missing-parent resource_mutation mkdir "$resource_root/absent/child"
+          capture resource-rename-replace resource_mutation rename "$resource_root/source.txt" "$resource_root/dest.txt"
+          test ! -e "$resource_root/source.txt"
+          test "$(cat "$resource_root/dest.txt")" = source
+          capture resource-rename-link resource_mutation rename "$resource_root/dangling" "$resource_root/renamed"
+          test ! -L "$resource_root/dangling"
+          test "$(readlink "$resource_root/renamed")" = missing.txt
+          capture resource-unlink-link resource_mutation unlink "$resource_root/linked"
+          test ! -L "$resource_root/linked"
+          test "$(cat "$resource_root/protected.txt")" = protected
+          capture resource-unlink resource_mutation unlink "$resource_root/dest.txt"
+          test ! -e "$resource_root/dest.txt"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
