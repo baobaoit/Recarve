@@ -63,7 +63,11 @@ pub fn install(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
                 let value = std::env::var_os(name)?;
                 #[cfg(windows)]
                 let value = if name == "HOME" {
-                    crate::path::windows_guest_path(&value.to_string_lossy()).into_os_string()
+                    crate::path::windows_guest_path_with_root(
+                        &value.to_string_lossy(),
+                        cpu.get_data().windows_root.is_some(),
+                    )
+                    .into_os_string()
                 } else {
                     value
                 };

@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    fs::{self, File, Metadata},
+    fs::{File, Metadata},
     io::{self, BufReader, Read},
 };
 
@@ -146,10 +146,11 @@ fn read_mode(cpu: &Unicorn<'_, RuntimeData>) -> Result<bool, String> {
 }
 
 fn open_file(cpu: &mut Unicorn<'_, RuntimeData>, address: u64) -> Result<u32, i32> {
-    let path = path::read_path(cpu, address).map_err(|_| errno::EFAULT)?;
+    let path = path::read_path(cpu, address)?;
     let file = {
         diagnostic_scope!("host_io.open", "host_io");
-        File::open(path).map_err(|error| errno::from_io_error(error.kind()))?
+        path.open_read()
+            .map_err(|error| errno::from_io_error(error.kind()))?
     };
     Ok(cpu.get_data_mut().files.insert(file))
 }
@@ -176,10 +177,11 @@ pub(crate) fn fstat(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
 
 pub(crate) fn stat(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     let address = cpu.reg_read(X0).map_err(unicorn_error)?;
-    let Ok(path) = path::read_path(cpu, address) else {
-        return errno::fail_io(cpu, errno::EFAULT);
+    let path = match path::read_path(cpu, address) {
+        Ok(path) => path,
+        Err(error) => return errno::fail_io(cpu, error),
     };
-    write_stat(cpu, fs::metadata(path))
+    write_stat(cpu, path.metadata())
 }
 
 fn write_stat(

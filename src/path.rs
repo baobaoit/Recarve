@@ -1,4 +1,16 @@
+use std::{
+    fs::{self, File, Metadata},
+    io,
+    path::PathBuf,
+};
+
 use unicorn_engine::{RegisterARM64::X0, Unicorn, unicorn_const::Prot};
+
+#[cfg(windows)]
+mod windows;
+
+#[cfg(windows)]
+pub(crate) use windows::WindowsRoot;
 
 use crate::{
     PAGE_SIZE, errno,
@@ -55,13 +67,16 @@ pub fn pathconf(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     use unicorn_engine::RegisterARM64::X1;
     let address = cpu.reg_read(X0).map_err(unicorn_error)?;
     let name = cpu.reg_read(X1).map_err(unicorn_error)? as i32;
-    let path = read_path(cpu, address)?;
+    let path = match read_path(cpu, address) {
+        Ok(path) => path,
+        Err(error) => return errno::fail_io(cpu, error),
+    };
     let limit = match name {
         4 => 255,             // Darwin _PC_NAME_MAX
         5 => PATH_MAX as u64, // Darwin _PC_PATH_MAX
         _ => return errno::fail_io(cpu, errno::EINVAL),
     };
-    if let Err(error) = std::fs::metadata(path) {
+    if let Err(error) = path.metadata() {
         return errno::fail_io(cpu, errno::from_io_error(error.kind()));
     }
     cpu.reg_write(X0, limit).map_err(unicorn_error)
@@ -71,13 +86,14 @@ pub fn realpath(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     use unicorn_engine::RegisterARM64::X1;
     let address = cpu.reg_read(X0).map_err(unicorn_error)?;
     let destination = cpu.reg_read(X1).map_err(unicorn_error)?;
-    let path = read_path(cpu, address)?;
-    let path = match std::fs::canonicalize(path) {
+    let path = match read_path(cpu, address) {
+        Ok(path) => path,
+        Err(error) => return null_with_error(cpu, error),
+    };
+    let path = match path.canonical_guest() {
         Ok(path) => path,
         Err(error) => return null_with_error(cpu, errno::from_io_error(error.kind())),
     };
-    #[cfg(windows)]
-    let path = windows_guest_path(&path.to_string_lossy());
     let mut bytes = path.as_os_str().as_encoded_bytes().to_vec();
     if bytes.len() >= PATH_MAX {
         return null_with_error(cpu, errno::ENAMETOOLONG);
@@ -97,29 +113,92 @@ pub fn realpath(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     cpu.reg_write(X0, destination).map_err(unicorn_error)
 }
 
-pub(crate) fn read_path(
-    cpu: &Unicorn<'_, RuntimeData>,
-    address: u64,
-) -> Result<std::path::PathBuf, String> {
-    let mut bytes = crate::memory::read_string(cpu, address)?;
+pub(crate) struct ResolvedPath {
+    host: PathBuf,
+    #[cfg(windows)]
+    mapped_root: Option<std::rc::Rc<WindowsRoot>>,
+    #[cfg(windows)]
+    explicit_root: bool,
+}
+
+impl ResolvedPath {
+    pub(crate) fn open_read(&self) -> io::Result<File> {
+        #[cfg(windows)]
+        if let Some(root) = &self.mapped_root {
+            return root.open_read(&self.host);
+        }
+        File::open(&self.host)
+    }
+
+    pub(crate) fn metadata(&self) -> io::Result<Metadata> {
+        #[cfg(windows)]
+        if let Some(root) = &self.mapped_root {
+            return root.checked_metadata(&self.host);
+        }
+        fs::metadata(&self.host)
+    }
+
+    fn canonical_guest(&self) -> io::Result<PathBuf> {
+        #[cfg(windows)]
+        if let Some(root) = &self.mapped_root {
+            return root.mapped_guest(&self.host);
+        }
+        let path = fs::canonicalize(&self.host)?;
+        #[cfg(windows)]
+        return Ok(windows_guest_path_with_root(
+            &path.to_string_lossy(),
+            self.explicit_root,
+        ));
+        #[cfg(not(windows))]
+        Ok(path)
+    }
+}
+
+pub(crate) fn read_path(cpu: &Unicorn<'_, RuntimeData>, address: u64) -> Result<ResolvedPath, i32> {
+    let mut bytes = crate::memory::read_string(cpu, address).map_err(|_| errno::EFAULT)?;
     bytes.pop();
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStringExt;
-        Ok(std::ffi::OsString::from_vec(bytes).into())
+        Ok(ResolvedPath {
+            host: std::ffi::OsString::from_vec(bytes).into(),
+        })
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        let path = String::from_utf8(bytes).map_err(|error| error.to_string())?;
-        #[cfg(windows)]
+        let root = cpu.get_data().windows_root.as_ref();
+        let path = String::from_utf8(bytes).map_err(|_| {
+            if root.is_some() {
+                errno::EINVAL
+            } else {
+                errno::EFAULT
+            }
+        })?;
+        if let Some(root) = root {
+            return root.resolve(&path);
+        }
         let path = windows_host_path(&path, std::env::var("RECARVE_MSYS_TMPDIR").ok().as_deref())
             .unwrap_or(path);
-        Ok(path.into())
+        Ok(ResolvedPath {
+            host: path.into(),
+            mapped_root: None,
+            explicit_root: false,
+        })
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let path = String::from_utf8(bytes).map_err(|_| errno::EFAULT)?;
+        Ok(ResolvedPath { host: path.into() })
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 pub(crate) fn windows_guest_path(path: &str) -> std::path::PathBuf {
+    windows_guest_path_with_root(path, false)
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn windows_guest_path_with_root(path: &str, explicit_root: bool) -> PathBuf {
     let normalized = path.replace('\\', "/");
     let path = normalized.strip_prefix("//?/").unwrap_or(&normalized);
     if let Some(unc) = path.strip_prefix("UNC/") {
@@ -127,6 +206,9 @@ pub(crate) fn windows_guest_path(path: &str) -> std::path::PathBuf {
     }
     let bytes = path.as_bytes();
     if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && &bytes[1..3] == b":/" {
+        if explicit_root {
+            return path.into();
+        }
         return format!("/{}{}", bytes[0].to_ascii_lowercase() as char, &path[2..]).into();
     }
     path.into()

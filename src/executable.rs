@@ -24,6 +24,8 @@ const MAX_IMAGE_SIZE: u64 = 256 * 1024 * 1024;
 const DEFAULT_INSTRUCTION_LIMIT: usize = 20_000_000;
 
 pub fn run(bytes: &[u8], args: &[OsString]) -> Result<u8, MachOError> {
+    #[cfg(windows)]
+    let windows_root = crate::path::WindowsRoot::from_environment()?;
     let instruction_limit = match env::var("RECARVE_INSTRUCTION_LIMIT") {
         Ok(value) => value
             .parse::<NonZeroUsize>()
@@ -138,6 +140,10 @@ pub fn run(bytes: &[u8], args: &[OsString]) -> Result<u8, MachOError> {
 
     let mut cpu = Unicorn::new_with_data(Arch::ARM64, Mode::LITTLE_ENDIAN, RuntimeData::default())
         .map_err(unicorn_error)?;
+    #[cfg(windows)]
+    {
+        cpu.get_data_mut().windows_root = windows_root;
+    }
     let mut mapped_bytes = 0_u64;
     for &segment in &segments {
         if segment.name() == b"__PAGEZERO" {

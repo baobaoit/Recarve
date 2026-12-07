@@ -229,6 +229,10 @@ jobs:
           destination.write_bytes(binary.read_bytes())
           if os.name!='nt': destination.chmod(destination.stat().st_mode|0o111)
           PY
+      - name: Verify Windows path handling
+        if: env.PERFORMANCE_MODE == 'windows-runtime-build'
+        run: |
+          cargo test --manifest-path immutable-baseline/Cargo.toml --release --locked --target-dir target/baseline --bin recarve path::
       - name: Upload isolated Windows runtime build
         if: startsWith(env.PERFORMANCE_MODE, 'windows-runtime-')
         uses: actions/upload-artifact@v4

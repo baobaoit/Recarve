@@ -119,6 +119,8 @@ pub struct RuntimeData {
     pub(crate) memory_regions: crate::memory::RegionCache,
     pub threads: crate::threads::ThreadState,
     pub environment: crate::environment::Environment,
+    #[cfg(windows)]
+    pub(crate) windows_root: Option<std::rc::Rc<crate::path::WindowsRoot>>,
     pub(crate) files: crate::files::Files,
     stdin_eof: bool,
     stdin_error: bool,
