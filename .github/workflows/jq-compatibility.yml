@@ -15,10 +15,17 @@ on:
         description: Build the isolated heap allocator for replay
         default: false
         type: boolean
+      native_run_id:
+        description: Run containing an existing Apple Silicon jq reference
+        type: string
+      native_artifact:
+        description: Exact native jq reference artifact from that run
+        type: string
   workflow_dispatch:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   PYTHONUTF8: '1'
@@ -60,6 +67,7 @@ jobs:
 
   native:
     name: Native jq · macOS ARM64
+    if: inputs.native_run_id == ''
     runs-on: macos-15
     timeout-minutes: 40
     needs: runtime
@@ -222,7 +230,9 @@ jobs:
       - uses: actions/download-artifact@v4
         id: baseline
         with:
-          name: jq-macos-arm64-baseline-${{ needs.runtime.outputs.artifact_suffix }}
+          name: ${{ inputs.native_run_id != '' && inputs.native_artifact || format('jq-macos-arm64-baseline-{0}', needs.runtime.outputs.artifact_suffix) }}
+          run-id: ${{ inputs.native_run_id || github.run_id }}
+          github-token: ${{ inputs.native_run_id != '' && github.token || '' }}
           path: baseline
       - name: Locate libclang on Mac Intel
         id: libclang_mac

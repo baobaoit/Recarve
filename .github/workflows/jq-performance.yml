@@ -39,6 +39,12 @@ on:
         description: Artifact name in the Apple Silicon reference run
         default: macos-arm64-reference-attempt1
         type: string
+      jq_reference_run_id:
+        description: Run containing the native jq reference shared by both replay revisions
+        type: string
+      jq_reference_artifact:
+        description: Exact native jq reference artifact from that run
+        type: string
   workflow_call:
     inputs:
       mode:
@@ -59,6 +65,10 @@ on:
         type: string
       reference_artifact:
         default: macos-arm64-reference-attempt1
+        type: string
+      jq_reference_run_id:
+        type: string
+      jq_reference_artifact:
         type: string
 
 permissions:
@@ -413,6 +423,8 @@ jobs:
     with:
       runtime_ref: ${{ inputs.baseline_ref }}
       evaluate_in_caller: true
+      native_run_id: ${{ inputs.jq_reference_run_id }}
+      native_artifact: ${{ inputs.jq_reference_artifact }}
 
   replay-candidate-compatibility:
     needs: replay-preflight
@@ -422,6 +434,8 @@ jobs:
       runtime_ref: ${{ inputs.candidate_ref }}
       heap_trial: ${{ inputs.candidate_heap_trial }}
       evaluate_in_caller: true
+      native_run_id: ${{ inputs.jq_reference_run_id }}
+      native_artifact: ${{ inputs.jq_reference_artifact }}
 
   replay-baseline-reference:
     needs: replay-preflight
