@@ -7,12 +7,26 @@ use crate::{PAGE_SIZE, errno, libsystem::RuntimeData, unicorn_error};
 const HEAP_START: u64 = 0x6000_0000_0000;
 const HEAP_SIZE: u64 = 64 * 1024 * 1024;
 const ALIGNMENT: u64 = 16;
+#[cfg(not(feature = "heap-free-span-trial"))]
 const HEAP_END: u64 = HEAP_START + HEAP_SIZE;
 
-#[derive(Default)]
+#[cfg_attr(not(feature = "heap-free-span-trial"), derive(Default))]
 pub struct Heap {
     allocations: BTreeMap<u64, Allocation>,
+    #[cfg(feature = "heap-free-span-trial")]
+    free: BTreeMap<u64, u64>,
     initialized: bool,
+}
+
+#[cfg(feature = "heap-free-span-trial")]
+impl Default for Heap {
+    fn default() -> Self {
+        Self {
+            allocations: BTreeMap::new(),
+            free: BTreeMap::from([(HEAP_START, HEAP_SIZE)]),
+            initialized: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -22,6 +36,7 @@ struct Allocation {
 }
 
 impl Heap {
+    #[cfg(not(feature = "heap-free-span-trial"))]
     fn find_space(&self, length: u64) -> Option<u64> {
         diagnostic_scope!("allocation.find_space", "allocation");
         let mut address = HEAP_START;
@@ -32,6 +47,38 @@ impl Heap {
             address = start + allocation.span;
         }
         (HEAP_END - address >= length).then_some(address)
+    }
+
+    #[cfg(feature = "heap-free-span-trial")]
+    fn find_space(&self, length: u64) -> Option<(u64, u64)> {
+        diagnostic_scope!("allocation.find_space", "allocation");
+        self.free
+            .iter()
+            .find_map(|(&address, &span)| (span >= length).then_some((address, span)))
+    }
+
+    #[cfg(feature = "heap-free-span-trial")]
+    fn reserve(&mut self, address: u64, span: u64, available: u64) {
+        self.free.remove(&address);
+        if span < available {
+            self.free.insert(address + span, available - span);
+        }
+    }
+
+    #[cfg(feature = "heap-free-span-trial")]
+    fn recycle(&mut self, mut address: u64, mut span: u64) {
+        if let Some((&before, &length)) = self.free.range(..address).next_back()
+            && before + length == address
+        {
+            self.free.remove(&before);
+            address = before;
+            span += length;
+        }
+        let after = address + span;
+        if let Some(length) = self.free.remove(&after) {
+            span += length;
+        }
+        self.free.insert(address, span);
     }
 }
 
@@ -78,13 +125,18 @@ pub fn realloc(cpu: &mut Unicorn<'_, RuntimeData>) -> Result<(), String> {
     if let Some(mapped) = size.max(1).checked_next_multiple_of(ALIGNMENT)
         && mapped <= previous.span
     {
-        cpu.get_data_mut().heap.allocations.insert(
+        let heap = &mut cpu.get_data_mut().heap;
+        heap.allocations.insert(
             old_address,
             Allocation {
                 requested: size,
                 span: mapped,
             },
         );
+        #[cfg(feature = "heap-free-span-trial")]
+        if mapped < previous.span {
+            heap.recycle(old_address + mapped, previous.span - mapped);
+        }
         return return_pointer(cpu, old_address);
     }
 
@@ -120,7 +172,12 @@ pub(crate) fn allocate(cpu: &mut Unicorn<'_, RuntimeData>, size: u64) -> Result<
     let Some(mapped) = size.max(1).checked_next_multiple_of(ALIGNMENT) else {
         return Ok(0);
     };
+    #[cfg(not(feature = "heap-free-span-trial"))]
     let Some(address) = cpu.get_data().heap.find_space(mapped) else {
+        return Ok(0);
+    };
+    #[cfg(feature = "heap-free-span-trial")]
+    let Some((address, available)) = cpu.get_data().heap.find_space(mapped) else {
         return Ok(0);
     };
     if !cpu.get_data().heap.initialized {
@@ -129,7 +186,10 @@ pub(crate) fn allocate(cpu: &mut Unicorn<'_, RuntimeData>, size: u64) -> Result<
             .map_err(unicorn_error)?;
         cpu.get_data_mut().heap.initialized = true;
     }
-    cpu.get_data_mut().heap.allocations.insert(
+    let heap = &mut cpu.get_data_mut().heap;
+    #[cfg(feature = "heap-free-span-trial")]
+    heap.reserve(address, mapped, available);
+    heap.allocations.insert(
         address,
         Allocation {
             requested: size,
@@ -141,11 +201,13 @@ pub(crate) fn allocate(cpu: &mut Unicorn<'_, RuntimeData>, size: u64) -> Result<
 
 fn release(cpu: &mut Unicorn<'_, RuntimeData>, address: u64) -> Result<(), String> {
     diagnostic_scope!("allocation.release", "allocation");
-    cpu.get_data_mut()
-        .heap
+    let heap = &mut cpu.get_data_mut().heap;
+    let _allocation = heap
         .allocations
         .remove(&address)
         .ok_or("_free received an invalid heap pointer")?;
+    #[cfg(feature = "heap-free-span-trial")]
+    heap.recycle(address, _allocation.span);
     Ok(())
 }
 

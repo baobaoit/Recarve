@@ -6,6 +6,7 @@ license = "GPL-2.0-only"
 
 [features]
 runtime-diagnostics = []
+heap-free-span-trial = []
 
 [dependencies]
 getrandom = "0.3"
