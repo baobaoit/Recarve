@@ -24,6 +24,10 @@ on:
         description: Build and capture the pinned Windows-suite ARM64 benchmark fixtures
         type: boolean
         default: false
+      capture_windows_app:
+        description: Build and capture the pinned xxhsum ARM64 reference
+        type: boolean
+        default: false
       resource_reference_run_id:
         description: Apple Silicon resource capture run to replay on Windows
         type: string
@@ -40,7 +44,7 @@ permissions:
 
 jobs:
   runtime:
-    if: inputs.capture_windows_fixtures != true && inputs.resource_reference_run_id == ''
+    if: inputs.capture_windows_fixtures != true && inputs.capture_windows_app != true && inputs.resource_reference_run_id == ''
     name: Resolve immutable runtime revision
     runs-on: ubuntu-24.04
     outputs:
@@ -2021,4 +2025,57 @@ jobs:
             resource-report/results.json
             resource-report/*/stdout
             resource-report/*/stderr
+          if-no-files-found: error
+
+  windows-additional-cli:
+    if: inputs.capture_windows_app == true
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Cyan4973/xxHash
+          ref: e626a72bc2321cd320e953a0ccf1584cad60f363
+          path: xxhash-source
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build upstream xxhsum and capture native results
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git -C xxhash-source rev-parse HEAD)" = e626a72bc2321cd320e953a0ccf1584cad60f363
+          assets="$PWD/xxhsum-native"
+          cwd="$RUNNER_TEMP/xxhsum-cases"
+          mkdir -p "$assets/inputs" "$cwd/fixtures"
+          build=(make -C xxhash-source xxhsum CC=clang 'CFLAGS=-O2 -arch arm64 -fno-stack-protector' 'LDFLAGS=-arch arm64 -Wl,-fixup_chains')
+          "${build[@]}" | tee "$assets/build.log"
+          cp xxhash-source/xxhsum "$assets/xxhsum"
+          file "$assets/xxhsum" | tee "$assets/file.txt"
+          grep -q 'Mach-O.*arm64' "$assets/file.txt"
+          xcrun otool -L "$assets/xxhsum" > "$assets/libraries.txt"
+          xcrun nm -u "$assets/xxhsum" > "$assets/imports.txt"
+          clang --version > "$assets/compiler.txt"
+          printf '%s\n' "${build[@]}" > "$assets/build-command.txt"
+          printf '%s\n' e626a72bc2321cd320e953a0ccf1584cad60f363 > "$assets/source-revision.txt"
+          python -c 'from pathlib import Path; import sys; Path(sys.argv[1]).write_bytes(b"Recarve checksum\x00\xff\n")' "$assets/inputs/payload.bin"
+          cp "$assets/inputs/payload.bin" "$cwd/fixtures/café payload.bin"
+          capture() {
+            local id="$1" status="$2" path="$3"
+            python benchmarks/windows/capture_reference.py --id "$id" --kind apple_silicon \
+              --host-id "macos-15-arm64-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --assets "$assets" \
+              --binary "$assets/xxhsum" --cwd "$cwd" --timeout 30 --expect-exit "$status" -- "$path"
+          }
+          capture additional-cli-success 0 'fixtures/café payload.bin'
+          capture additional-cli-failure 1 fixtures/missing.bin
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-xxhsum-native-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: xxhsum-native/
           if-no-files-found: error
