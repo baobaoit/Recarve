@@ -1,10 +1,9 @@
 {
-  "ai": "codex",
-  "ai_skills": true,
+  "ai": "opencode",
   "allow_symlinks": false,
   "feature_numbering": "sequential",
   "here": false,
-  "integration": "codex",
+  "integration": "opencode",
   "script": "py",
-  "speckit_version": "1.4.5"
+  "speckit_version": "1.4.8"
 }
