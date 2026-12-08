@@ -50,9 +50,7 @@ Use short, imperative commit subjects, following examples such as “Support rea
 In repositories indexed by CodeGraph (a `.codegraph/` directory exists at the repo root), reach for it BEFORE grep/find or reading files when you need to understand or locate code:
 
 - **MCP tool** (when available): `codegraph_explore` answers most code questions in one call — the relevant symbols' verbatim source plus the call paths between them, including dynamic-dispatch hops grep can't follow. Name a file or symbol in the query to read its current line-numbered source. If it's listed but deferred, load it by name via tool search.
-- **Shell** (when the CLI is installed): `codegraph explore "<symbol names or question>"` prints the same output.
+- **Shell** (always works): `codegraph explore "<symbol names or question>"` prints the same output.
 
-In Work Mode, run the CLI with `DO_NOT_TRACK=1 CODEGRAPH_TELEMETRY=0 CODEGRAPH_NO_UPDATE_CHECK=1` set. The CLI can be installed in a user-writable npm prefix, such as `npm install -g --prefix ~/.local @colbymchenry/codegraph`. Use the binary at `~/.local/bin/codegraph` if it is outside PATH. Check `codegraph telemetry status` before using the index. Run `codegraph sync` if sources have changed. Prefer `codegraph callers <symbol>` for call sites and `codegraph node <symbol>` for one definition. Use `explore` when you need multiple related definitions.
-
-If there is no `.codegraph/` directory, indexing needs the user's authorization. If CodeGraph is unavailable, use targeted `rg` queries and read the matching sections.
+If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is the user's decision.
 <!-- CODEGRAPH_END -->
